@@ -1,0 +1,8 @@
+# build output (main.ts writes it; the grader writes its own /output)
+out/
+# never commit keys or uploads
+wallet.json
+*.keypair.json
+.env
+transcripts.tar.gz
+*.tar.gz
