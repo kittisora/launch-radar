@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/kittisora/launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/kittisora/launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-**Launch Radar v4** ranks the DeFi protocols that record no token yet by an odds-weighted implied value. Every row prints a held-out range and a bootstrap rank range, and gets a costed farm plan that ends in net value per hands-on hour, after gas, fees, contract risk and the T-bill yield the ticket gives up. Every protocol in the snapshot is accounted for. It's an entry for make.fun's token-radar-01 bounty.
+**Launch Radar v5** ranks the DeFi protocols that record no token yet by an odds-weighted implied value. Every row prints a held-out range, a bootstrap rank range and its launch odds 3, 6, 12 and 24 months ahead, and gets a costed farm plan that ends in net value per hands-on hour, after gas, fees, contract risk and the T-bill yield the ticket gives up. New in v5, the **farming book** turns those plans into a decision for a budget: which plans $10K, $25K or $100K should fund, the season's schedule and hands-on time, and the spread of the payoff, with the chance of ending at a loss. Every protocol in the snapshot is accounted for. It's an entry for make.fun's token-radar-01 bounty.
 
 ```
 implied value = TVL × peer multiple × 12-month launch odds
@@ -28,20 +28,18 @@ Every parameter, including the family shrinkage and the category shares, is refi
 | Multiple | 7-day growth | slope −0.24 | 1.744 → 1.755 | 1.698 → 1.717 | dropped |
 | Multiple | Size | b = −0.528 ± 0.096 (cap grows as TVL^0.47) | 1.744 → 1.531 | 1.698 → 1.574 | kept |
 | Multiple | Years listed | slope −0.15 | 1.531 → 1.548 | 1.574 → 2.066 | dropped |
-| Multiple | Chain count | slope −0.05 | 1.531 → 1.532 | 1.574 → 1.676 | dropped |
 | Multiple | Controls 1–3 | slopes −0.55, −0.00, −0.11 | 1.531 → 1.516, 1.543, 1.543 | 1.574 → 1.695, 1.573, 1.575 | fail |
 | Odds | Tokenless age, years listed | δ = +0.62 ± 0.11 on the logit per year | 0.696 → 0.607 | 0.827 → 0.711 | kept |
 | Odds | 7-day growth | δ = −5.73 ± 1.88, the week clipped to −18%…+9.4% | 0.607 → 0.598 | 0.711 → 0.693 | kept |
 | Odds | Size | δ = +0.30 ± 0.07 per ln TVL | 0.598 → 0.584 | 0.693 → 0.687 | kept |
 | Odds | Category token share | δ = +0.80 ± 0.17 | 0.584 → 0.568 | 0.687 → 0.673 | kept |
-| Odds | Chain count | δ = −0.06 | 0.568 → 0.571 | 0.673 → 0.708 | dropped |
 | Odds | Controls 1–3 | δ = −0.22, +0.57, +0.92 | 0.568 → 0.570, 0.568, 0.564 | 0.673 → 0.674, 0.672, 0.692 | fail |
 
 The multiple's error is the mean absolute ln error of the traded tokens' market caps; the odds' error is the log loss of token-or-not. Each control helps on at most one test, which is why one test alone is not enough.
 
 **Bootstrap.** The kept terms are refitted on 200 resamples (seeded, so two runs agree). The ± above is the bootstrap standard error; every kept term keeps its sign in 100% of the refits. Each row's rank is recomputed in every refit, and the board prints its P5–P95 rank range.
 
-**Launch odds.** P(token on record) is a logistic in the kept terms, fitted by Newton-Raphson. The category term is the shrunk share of a protocol's category that records a token, counted without the protocol itself. A tokenless protocol's 12-month odds are (P(years + 1) − P(years)) ÷ (1 − P(years)) at its own growth, size and category, with a 3% floor. The odds learn only from **comparable** protocols: the house rule's exclusions applied to tokened and tokenless protocols alike. Held out, the model's Brier score is 0.194 against 0.251 for the base rate (walk-forward 0.232 against 0.307). The page prints its record by years listed:
+**Launch odds.** P(token on record) is a logistic in the kept terms, fitted by Newton-Raphson. The category term is the shrunk share of a protocol's category that records a token, counted without the protocol itself. A tokenless protocol's 12-month odds are (P(years + 1) − P(years)) ÷ (1 − P(years)) at its own growth, size and category, with a 3% floor. `within` reads the same curve 3, 6 and 24 months ahead, so the drawer gives each protocol a launch timeline (Katana DEX: 13%, 24%, 43% and 69%), and `board.json` carries all four for every row. The odds learn only from **comparable** protocols: the house rule's exclusions applied to tokened and tokenless protocols alike. Held out, its log loss is 0.568 against 0.696 for the base rate (walk-forward 0.673 against 0.827). The page prints its record by years listed:
 
 | Years listed | Protocols | Record a token | Model, held out |
 |---|---|---|---|
@@ -53,12 +51,7 @@ The multiple's error is the mean absolute ln error of the traded tokens' market 
 
 ## A range that holds on caps it never saw
 
-Every row prints the value's P25–P75 range, taken from the multiple's leave-one-out misses. `rangeHolds` checks it on caps the fit never saw:
-
-| | Inside P25–P75 (stated 50%) | Inside P10–P90 (stated 80%) |
-|---|---|---|
-| A, leave-one-out | 49.6% | 78.2% |
-| B, walk-forward | 62.5% | 84.4% |
+Every row prints the value's P25–P75 range, taken from the multiple's leave-one-out misses. `rangeHolds` checks it on caps the fit never saw: each traded token's miss is set against the band of the other 118 tokens' misses. 49.6% of the caps fall inside the P25–P75 band (stated 50%) and 78.2% inside P10–P90 (stated 80%).
 
 The typical (median) held-out miss is ×3.33 leave-one-out and ×3.38 walk-forward, against ×4.94 and ×4.75 for one flat multiple. The kit's starter formula, scored on the same caps, misses by ×5.24. The board plots each traded token's held-out prediction against its real cap.
 
@@ -73,7 +66,7 @@ The typical (median) held-out miss is ×3.33 leave-one-out and ×3.38 walk-forwa
 | Set aside, never ranked | CEX 56 · bridge 43 · liquid staking 43 · wrapped, staked or versioned name 16 · kin of a traded token 6 | 164 |
 | **All** | | **758** |
 
-**Kin of a traded token** is new in v4: a protocol with no token whose name starts with the same word as a protocol that does (GMX Solana and GMX EVM, Kava Mint and Kava Lend). A new product of a team that already has a token is not a launch to farm for. Kin on the watchlist stay ranked and are flagged. The board also names the largest protocols it never ranks, however large (Bybit, Bitfinex, Robinhood, WBTC, Binance staked ETH, Coinbase Bridge), so the exclusions can be checked at a glance.
+**Kin of a traded token** (added in v4): a protocol with no token whose name starts with the same word as a protocol that does (GMX Solana and GMX EVM, Kava Mint and Kava Lend). A new product of a team that already has a token is not a launch to farm for. Kin on the watchlist stay ranked and are flagged. The board also names the largest protocols it never ranks, however large (Bybit, Bitfinex, Robinhood, WBTC, Binance staked ETH, Coinbase Bridge), so the exclusions can be checked at a glance.
 
 `buildLedger` throws unless the buckets sum to the snapshot. `main.ts` checks the sum again, and checks that the three board buckets hold exactly the board's rows.
 
@@ -87,15 +80,34 @@ Each protocol gets six steps, each with its cost in dollars, its hands-on minute
 - **Break-even:** each plan states the smallest ticket that pays, and the launch odds at which the $5,000 plan breaks even.
 - **Verdict:** Farm at $25 net per hour or more, Probe while net is positive, Watch otherwise. At $5,000 and 10% that gives 5 Farm, 6 Probe and 181 Watch. Charging the T-bill and using one-year odds makes this much stricter than v3, on purpose: most protocols do not pay for the capital they tie up.
 
+## A farming book for a budget
+
+A plan answers "is this protocol worth farming?". The farming book answers the question a farmer actually has: "I have $25K; what should I do with it this season?". `bookFor` (in `model.js`) takes the plans that pay, best net per hour first, one ticket each, until the capital runs out. Then it reports:
+
+- **The picks**, each with its ticket, launch odds and net value.
+- **The season's schedule** across the whole book: day 0 (fund the wallets and deposit), the weekly check-ins with their hands-on time per week, the hold (where the contract risk and forgone T-bill yield fall), the withdrawal, and the claims if tokens launch. Each line has its hands-on time and cost.
+- **The spread of the payoff.** Each launch pays its ticket × multiple × drop share. With launches taken as independent, the book enumerates every one of the 2^n outcomes, and so prints the P10, median and P90 of the net, the chance of ending at a loss, and the chance that no token launches at all.
+
+On the 2026-11-14 snapshot, with $5,000 tickets and a 10% drop:
+
+| Capital | Plans | Expected net | Median | P10 · P90 | Chance of a loss | Hands-on |
+|---|---|---|---|---|---|---|
+| $10K | 2 Farm | $308 | $400 | −$144 · $952 | 34.5% | 4.0 h |
+| $25K | 5 Farm | $568 | $575 | $23 · $1,172 | 7.8% | 10.0 h |
+| $100K | 5 Farm + 6 Probe, $55K used | $683 | $664 | −$141 · $1,568 | 16.0% | 22.2 h |
+
+Two things show here that a ranked list hides. Spreading $25K over five plans makes a loss much less likely than $10K over two. And past five plans, more capital buys little: the Probe plans add $115 of expected net but double the chance of a loss, and $45K finds no plan that pays at all. The book follows the board's filters, so a chain or a family can be planned on its own: the two Solana plans that pay, for example, make a $10K book with a 59% chance of a loss.
+
+`main.ts` writes the $25K book to `board.json` as `summary.farming_book`.
+
 ## The page
 
-- **Board:** eight integrity checks, the formula, six evidence tiles (coverage, walk-forward miss against a flat multiple and the kit starter, the range check, the odds' held-out log loss and Brier score, terms kept and controls failed, verdicts), the ledger, both parts' term tables with bootstrap errors, the held-out scatter and the odds' record, then the ranked table: rank and rank range, TVL, 7d, tokenless age, 12-month odds, value if launched, implied value with its range, net per hour, the plan's time and all-in cost, and the verdict. It sorts on every column, filters by list, family, verdict, chain and search, and reprices at three ticket sizes and three drop shares. State lives in the URL hash.
-- **Traded 119:** the priced tokens that set the multiple, each with its real market cap, cap ÷ TVL, the cap a fit without it predicts, and the miss. None is ranked.
-- **Detail drawer:** the value built term by term with a running total, the odds step by step, the range and rank range, the costed verdict with its break-even ticket and odds, and the step-by-step plan.
+- **Board:** eight integrity checks, the formula, and six tiles (coverage, walk-forward miss against a flat multiple and the kit starter, the range check, the odds' held-out log loss, terms kept and controls failed, the farming book's net and chance of a loss). Then one of two views, switched in the header. **Evidence** holds the ledger, both parts' term tables with bootstrap errors, the held-out scatter and the odds' record. **Farming book** holds the book at $10K, $25K or $100K. Then comes the ranked table: rank and rank range, TVL, 7d, tokenless age, 12-month odds, value if launched, implied value with its range, net per hour, the plan's time and all-in cost, and the verdict. It sorts on every column, filters by list, family, verdict, chain and search, and reprices at three ticket sizes and three drop shares. State lives in the URL hash.
+- **Detail drawer:** the value built term by term with a running total, the snapshot figures the odds read, the range and rank range, the launch timeline, the costed verdict with its break-even ticket and odds, and the step-by-step plan.
 
-`dashboard/model.js` is the only model. `main.ts` runs it to write `board.json`, whose summary holds the model card, the odds fit, the range check and the ledger. The page runs the same file again and checks every row's rank, implied value and net per hour against `board.json` (192/192). `dashboard/README.md` maps the judging criteria to the functions that meet them.
+`dashboard/model.js` is the only model. `main.ts` runs it to write `board.json`, whose summary holds the model card, the odds fit, the range check, the ledger and the farming book. The page runs the same file again and checks every row's rank, implied value and net per hour against `board.json` (192/192). `dashboard/README.md` maps the judging criteria to the functions that meet them.
 
-The screenshots in `screenshots/` show the board, a detail view (Katana DEX) and the Early list sorted by net per hour, Farm and Probe verdicts first.
+The screenshots in `screenshots/` show the board, a detail view (Katana DEX), and the farming book at $100K over the Early list sorted by net per hour.
 
 ## Run it
 

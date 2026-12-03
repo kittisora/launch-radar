@@ -1,9 +1,6 @@
 # For the reviewer
 
-Screenshots: the board, a detail drawer, the Early list by net per hour.
-
-1. Working radar: `scoreSnapshot` (model.js) ranks the 192 protocols with no token, all 40 watchlist slugs among them; the page reruns it and checks every row against board.json. `buildLedger` places all 758 protocols; `kinOf` keeps products of a traded token off.
-2. Value model: TVL × `fitMultiple` × `fitOdds`. `selectTerms` keeps a term only if it wins both `heldOut` tests, leave-one-out and `walk` (older price newer); 3 noise controls per part fail. `bootstrap`: s.e., signs, rank ranges. `starterLn`: the kit starter's miss.
-3. Farm plans: `farmPlan`, six steps with cost, minutes and timing, net of T-bill; break-even ticket and odds.
-4. Page: sort, five filters, traded tokens, ticket and drop share, a `drawer` per row, keyboard, URL hash.
-5. Look: app.css, one palette, no framework.
+1. Radar: `scoreSnapshot` (model.js) ranks the 192 tokenless protocols, all 40 watchlist slugs in; the page reruns it against board.json. `buildLedger` places all 758 protocols; `kinOf` keeps a traded token's products off.
+2. Value: TVL × `fitMultiple` × `fitOdds`, every term kept only if it wins both `heldOut` tests (leave-one-out, `walk`-forward); noise controls fail; `bootstrap` ranges. `within`: odds 3–24 months ahead.
+3. Plans: `farmPlan`, six costed, timed steps net of T-bill; `bookFor`, the farming book a budget buys, with its odds of a loss.
+4. Page: sort, filters, ticket and drop share, Evidence or Farming book, a `drawer` per row.

@@ -1,4 +1,4 @@
-// Launch Radar v4: token-radar-01 entry (Node 22, standard library only).
+// Launch Radar v5: token-radar-01 entry (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>), scores it with
 // dashboard/model.js (the same file the page runs, so board.json and the screen are one arithmetic),
@@ -6,7 +6,7 @@
 //   board.json    the ranked board, one row per pre-token protocol with its value range, rank range and
 //                 costed farm plan, and a summary holding the model card (both parts' errors on both held-out
 //                 tests, kept or dropped, the controls included), the bootstrap, the yardsticks, the range
-//                 check and the ledger
+//                 check, the ledger and the farming book a $25K budget buys
 //   data.js       the snapshot and the board's (slug, rank, value, net per hour) rows, for the page to recompute
 //   dashboard/    the page, copied as is;  screenshots/  its three captures
 //   dossier.json  written last by the vendored make.fun library, as the scorer rebuilds it
@@ -72,7 +72,7 @@ const rows = radar.rows.map((r: any) => ({
     ...Object.fromEntries(Object.entries(r.terms).map(([k, v]) => [k, r4(v as number)])),
     peer_multiple: r4(r.multiple),
     launch_odds_12m: r4(r.odds),
-    launch_odds_by_term: Object.fromEntries(radar.ladder.map((l: any, i: number) => [l.key, r4(r.ladder[i])])),
+    launch_odds_within_months: { 3: r4(radar.odds.within(r, 91)), 6: r4(radar.odds.within(r, 182)), 12: r4(r.odds), 24: r4(radar.odds.within(r, 730)) },
   },
   value_if_launched_usd: r.value_if_launched,
   implied_value_p25_p75_usd: r.range,
@@ -134,6 +134,26 @@ function boardIssue(): string | null {
 const issue = boardIssue();
 if (issue !== null) fail(`the model wrote a board the gate refuses: ${issue}`);
 
+/** The farming book at the default capital: the plans it takes, the season by phase and its spread of outcomes. */
+function bookSummary(b: any) {
+  return {
+    capital_usd: RadarModel.ASSUME.book_usd,
+    capital_used_usd: b.capital,
+    plans: b.picks.map((r: any) => ({ slug: r.slug, ticket_usd: r.plan.ticket, launch_odds_12m: r4(r.odds), net_usd: cents(r.plan.net) })),
+    expected_airdrop_usd: cents(b.expected),
+    all_in_cost_usd: cents(b.cost),
+    expected_net_usd: cents(b.net),
+    net_p10_median_p90_usd: [cents(b.p10), cents(b.median), cents(b.p90)],
+    chance_of_a_loss: r4(b.lose),
+    chance_no_token_launches: r4(b.none),
+    hands_on_hours: r4(b.hours),
+    // hands-on minutes are per week for the weekly phase and in total for the others
+    by_phase: Object.fromEntries(
+      Object.entries(b.phase).map(([k, p]: [string, any]) => [k, { steps: p.n, cost_usd: cents(p.usd), [k === 'weekly' ? 'hands_on_min_per_week' : 'hands_on_min']: r4(p.min) }]),
+    ),
+  };
+}
+
 mkdirSync(out, { recursive: true });
 const verdicts: Record<string, number> = { Farm: 0, Probe: 0, Watch: 0 };
 rows.forEach((r: any) => verdicts[r.farm.verdict]++);
@@ -141,7 +161,7 @@ const fit = radar.fit;
 const rng = radar.range;
 const pair = (xs: number[]) => ({ leave_one_out: r4(xs[0]!), walk_forward: r4(xs[1]!) });
 const summary = {
-  model: 'launch-radar-4: implied value = TVL x peer multiple x 12-month launch odds; peer multiple = family level x the slopes kept; launch odds = a logistic in the terms kept, read one year ahead; a term counts only if it lowers the held-out error on both tests (leave-one-out and walk-forward), else it is x1; three noise controls per part must fail',
+  model: 'launch-radar-5: implied value = TVL x peer multiple x 12-month launch odds; peer multiple = family level x the slopes kept; launch odds = a logistic in the terms kept, read one year ahead; a term counts only if it lowers the held-out error on both tests (leave-one-out and walk-forward), else it is x1; three noise controls per part must fail',
   as_of: radar.as_of,
   source: radar.source,
   held_out_tests: {
@@ -173,7 +193,6 @@ const summary = {
     intercept: r4(radar.odds.b0),
     logit_shifts: Object.fromEntries(Object.keys(radar.odds.delta).map((t) => [t, r4(radar.odds.delta[t])])),
     growth_clip_pct: [r4(radar.odds.lo), r4(radar.odds.hi)],
-    brier: { base_rate: pair(radar.scores.brier[0]), model: pair(radar.scores.brier[1]) },
     log_loss: { base_rate: pair(radar.err.odds[0]), model: pair(radar.err.odds[1]) },
     record_by_years_listed: radar.scores.calibration.map((c: any) => ({ years: [c.from, c.to], protocols: c.n, record_a_token: r4(c.share), model_held_out: r4(c.p) })),
   },
@@ -182,8 +201,8 @@ const summary = {
     typical_miss_x: pair(rng.typical),
     flat_multiple_miss_x: pair(rng.flat),
     kit_starter_formula_miss_x: r4(rng.starter),
-    inside_p25_p75: { ...pair([rng.holds.loo[0], rng.holds.walk[0]]), stated: 0.5 },
-    inside_p10_p90: { ...pair([rng.holds.loo[1], rng.holds.walk[1]]), stated: 0.8 },
+    inside_p25_p75_leave_one_out: { share: r4(rng.holds[0]), stated: 0.5 },
+    inside_p10_p90_leave_one_out: { share: r4(rng.holds[1]), stated: 0.8 },
   },
   ledger: {
     total: radar.ledger.total,
@@ -193,6 +212,7 @@ const summary = {
     largest_never_ranked: radar.ledger.big.map((p: any) => ({ slug: p.slug, tvl_usd: p.tvl_usd, bucket: radar.ledger.of[p.slug] })),
   },
   farm: { assumptions: RadarModel.ASSUME, verdicts },
+  farming_book: bookSummary(RadarModel.bookFor(radar.rows, RadarModel.ASSUME.book_usd)),
 };
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ summary, rows })}\n`);
 const checks = rows.map((r: any) => [r.slug, r.rank, r.implied_value_usd, r.farm.net_per_hour_usd]);
