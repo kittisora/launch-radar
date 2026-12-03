@@ -1,7 +1,11 @@
-/* Launch Radar v5 model, run by main.ts and again by the page; no protocol is scored by name. implied value
-   = TVL × peer multiple (fitMultiple) × 12-month launch odds (fitOdds); bookFor plans a capital budget. */
+/* Launch Radar v6 model, run by main.ts and again by the page; no protocol is scored by name. implied value
+   = TVL × peer multiple (fitMultiple) × 12-month launch odds (fitOdds); farmPlan prices a scenario, bookFor a budget. */
 (function (root, make) {
   const api = make();
+  // the seal: FNV-1a of this source, so the page can show it runs what main.ts ran
+  let h = 2166136261;
+  for (const c of String(make)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  api.seal = (h >>> 0).toString(16).padStart(8, '0');
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.RadarModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
@@ -15,8 +19,8 @@
     bootstrap: 200,
     seed: 20261114,
     odds_floor: 0.03,
-    drop_share: 0.1, // of a launch's value, paid to depositors pro rata
-    ticket_usd: 5000,
+    // $5,000 (mode 'tvl': dep = basis points of TVL), 10% of launch value to depositors, 13 weeks, 12-month odds
+    scenario: { dep: 5000, mode: 'usd', share: 0.1, weeks: 13, hz: 12 },
     book_usd: 25000, // a farming book's capital
     hourly_bar_usd: 25, // Farm at this net per hands-on hour; Probe while net > 0
     withdraw_fee_usd: 1,
@@ -57,12 +61,6 @@
   const sigmoid = (z) => 1 / (1 + Math.exp(-z));
   const without = (xs, i) => xs.filter((_, j) => j !== i);
   const ageDays = (asOf, listed) => (listed ? Math.max(0, Math.floor((Date.parse(asOf) - Date.parse(listed)) / 864e5)) : null);
-  /** A noise control: an FNV-1a hash of the slug under a seed, in [-0.5, 0.5); it carries no information. */
-  function noiseOf(slug, seed) {
-    let h = 2166136261 ^ Math.imul(seed, 0x9e3779b1);
-    for (let i = 0; i < slug.length; i++) { h ^= slug.charCodeAt(i); h = Math.imul(h, 16777619); }
-    return (h >>> 0) / 4294967296 - 0.5;
-  }
   /** Seeded mulberry32: every run draws the same bootstrap samples. */
   function rng(seed) {
     return () => {
@@ -72,7 +70,7 @@
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  /** Solves A x = b by Gauss-Jordan; A is small and positive definite. */
+  /** Solves A x = b by Gauss-Jordan. */
   function solve(A, b) {
     const k = b.length, M = A.map((r, i) => r.concat([b[i]]));
     for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) if (j !== i) { const f = M[j][i] / M[i][i]; for (let c = i; c <= k; c++) M[j][c] -= f * M[i][c]; }
@@ -88,7 +86,7 @@
   ];
   const NAME_RULE = /\s(v\d+(\.\d+)?|\d+\.\d+)$|\b(wrapped|staked|staking)\b|^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
   const ASIDE_CAT = /^(CEX|Bridge|Canonical Bridge|Liquid Staking|Liquid Restaking|Restaked BTC)$/;
-  /** The house rule's category and name exclusions, applied alike to tokened and tokenless protocols. */
+  /** The house rule's exclusions, alike for tokened and tokenless protocols. */
   const comparable = (p) => !ASIDE_CAT.test(p.category || '') && !NAME_RULE.test(p.name);
   const stem = (name) => (name.toLowerCase().match(/^[a-z0-9]{3,}/) || [null])[0];
   /** Kin: no token, but its name's first word is a traded protocol's ("GMX Solana"): it would pay in that token. */
@@ -131,18 +129,15 @@
     return { lt0: mean(train.map((q) => q.lt)), lo: quantile(g, ASSUME.growth_tail), hi: quantile(g, 1 - ASSUME.growth_tail), amed: ages.length ? median(ages) : 365,
       cat, base: mean(train.map((q) => q.tok)), own: new Set(train.map((q) => q.slug)) };
   }
-  const TERMS = ['size', 'growth', 'age', 'cat', 'control1', 'control2', 'control3'];
+  const TERMS = ['size', 'growth', 'age', 'cat'];
   /** Term t for q at age a days: size = centred ln TVL; growth = ln(1 + clipped 7d); age = years listed; cat =
       logit of its category's shrunk token share, counted without q itself. */
   function column(t, f, q, a) {
     if (t === 'size') return q.lt - f.lt0;
     if (t === 'growth') return Math.log(1 + clamp(q.ch7 || 0, f.lo, f.hi) / 100);
     if (t === 'age') return (a === null ? f.amed : a) / 365;
-    if (t === 'cat') {
-      const [tok, n] = f.cat[q.category] || [0, 0], self = f.own.has(q.slug) ? 1 : 0, s = (tok - self * q.tok + ASSUME.cat_prior * f.base) / (n - self + ASSUME.cat_prior);
-      return Math.log(s / (1 - s));
-    }
-    return noiseOf(q.slug, +t.slice(7));
+    const [tok, n] = f.cat[q.category] || [0, 0], self = f.own.has(q.slug) ? 1 : 0, s = (tok - self * q.tok + ASSUME.cat_prior * f.base) / (n - self + ASSUME.cat_prior);
+    return Math.log(s / (1 - s));
   }
 
   // --- peer multiple
@@ -210,13 +205,13 @@
 
   // --- two held-out tests, term by term
   const byListing = (x, y) => ((x.listed || '0000-00-00') + x.slug < (y.listed || '0000-00-00') + y.slug ? -1 : 1);
-  /** Walk-forward folds by listing date (undated first): each block from the second is fit on the older ones. */
+  /** Walk-forward folds by listing date (undated first): each block fit on the older ones. */
   function walk(items) {
     const order = items.slice().sort(byListing), cut = (b) => Math.floor((b * items.length) / ASSUME.walk_blocks), folds = [];
     for (let b = 1; b < ASSUME.walk_blocks; b++) folds.push({ train: order.slice(0, cut(b)), test: order.slice(cut(b), cut(b + 1)) });
     return folds;
   }
-  /** Mean held-out loss: [A] leave-one-out, [B] walk-forward; every parameter is refitted per training set. */
+  /** Mean held-out loss: [A] leave-one-out, [B] walk-forward; all refitted per training set. */
   function heldOut(items, fit, loss) {
     let a = 0, b = 0, nb = 0;
     items.forEach((q, i) => { a += loss(fit(without(items, i)), q); });
@@ -226,19 +221,14 @@
   const lnError = (f, q) => Math.abs(q.lr - f.lnMultiple(q));
   const logLoss = (f, q) => { const p = clamp(f.share(q), 1e-3, 1 - 1e-3); return -Math.log(q.tok ? p : 1 - p); };
 
-  /** Tried in one fixed order, the bounty's terms first and three noise controls last. */
-  const CONTROLS = [1, 2, 3].map((i) => ['control' + i, 'Control ' + i + ': slug hash']);
+  /** Tried in one fixed order. */
   const CANDIDATES = {
-    multiple: [['family', 'Family level'], ['growth', '7-day growth'], ['size', 'Size, ln TVL'], ['age', 'Years listed'], ...CONTROLS],
-    odds: [['age', 'Tokenless age'], ['growth', '7-day growth'], ['size', 'Size, ln TVL'], ['cat', 'Category token share'], ...CONTROLS],
+    multiple: [['family', 'Family level'], ['growth', '7-day growth'], ['size', 'Size, ln TVL'], ['age', 'Years listed']],
+    odds: [['age', 'Tokenless age'], ['growth', '7-day growth'], ['size', 'Size, ln TVL'], ['cat', 'Category token share']],
   };
   /** One fitted term in words. */
-  function paramOf(part, key, f) {
-    if (key === 'family') return 'k = ' + f.k.toFixed(1) + ', ' + Object.keys(f.levels).length + ' family medians';
-    const v = part === 'odds' ? f.delta[key] : f.beta[key], clip = key === 'growth' ? ', 7d clipped ' + f.lo.toFixed(0) + '%…+' + f.hi.toFixed(1) + '%' : '';
-    if (part === 'odds') return 'δ = ' + v.toFixed(2) + ' on the logit' + clip;
-    return key === 'size' ? 'b = ' + v.toFixed(3) + ': mcap grows as TVL^' + (1 + v).toFixed(2) : 'slope ' + v.toFixed(2) + clip;
-  }
+  const paramOf = (part, key, f) => (key === 'family' ? `k = ${f.k.toFixed(1)}, ${Object.keys(f.levels).length} family medians`
+    : `${part === 'odds' ? 'δ on the logit' : 'slope'} ${(part === 'odds' ? f.delta : f.beta)[key].toFixed(3)}`);
   /** Forward selection: a candidate joins only if it lowers both held-out errors of the terms kept before it.
       The first error has no term: one flat multiple, or the base rate. */
   function selectTerms(part, items, fit, loss) {
@@ -255,118 +245,92 @@
   }
 
   // --- the printed range and its yardsticks
-  /** Signed held-out misses of ln(mcap ÷ TVL): [A] leave-one-out; [B] each newer block by the older blocks. */
+  /** Signed held-out misses of ln(mcap ÷ TVL): [A] leave-one-out; [B] walk-forward. */
   function misses(peers, on) {
     const B = [];
     for (const fold of walk(peers)) { const f = fitMultiple(fold.train, on); for (const q of fold.test) B.push(q.lr - f.lnMultiple(q)); }
     return [peers.map((q, i) => q.lr - fitMultiple(without(peers, i), on).lnMultiple(q)), B];
   }
   const typical = (ms) => Math.exp(median(ms.map(Math.abs)));
-  /** The kit starter's fixed formula read as a multiple, scored on the same caps; it fits nothing. */
-  function starterLn(q) {
-    const g = clamp(q.ch7 || 0, -60, 120), a = q.age === null ? 365 : Math.min(q.age, 1095);
-    return Math.log(0.25 * (1 + g / 200) * (0.6 + (0.4 * a) / 1095));
-  }
   const BANDS = [[0.25, 0.75], [0.1, 0.9]];
   /** Does the printed range hold on caps it never saw? Each peer's miss against the band of the others'. */
   const rangeHolds = (miss) => BANDS.map(([lo, hi]) => miss.filter((e, i) => e >= quantile(without(miss, i), lo) && e <= quantile(without(miss, i), hi)).length / miss.length);
-  /** By years listed: the share of comparable protocols with a token, and their mean leave-one-out odds. */
-  function calibration(dated, on) {
-    const p = dated.map((q, i) => fitOdds(without(dated, i), on).share(q));
-    return [[0, 0.5], [0.5, 1], [1, 2], [2, 3], [3, 99]].map(([from, to]) => {
-      const ix = dated.map((q, i) => i).filter((i) => dated[i].age >= from * 365 && dated[i].age < to * 365);
-      return { from, to, n: ix.length, share: mean(ix.map((i) => dated[i].tok)), p: mean(ix.map((i) => p[i])) };
-    });
-  }
-  /** Refits on resampled data: each kept term's s.e. and sign, and each row's P5–P95 rank. */
-  function bootstrap(peers, dated, on, rows, full) {
-    const draw = rng(ASSUME.seed), ranks = rows.map(() => []), draws = {}, stats = {};
-    const pick = (xs) => xs.map(() => xs[Math.floor(draw() * xs.length)]);
-    const note = (part, coef) => { for (const t in coef) (draws[part + '.' + t] = draws[part + '.' + t] || []).push(coef[t]); };
+  /** Refits on resampled data, ranking every row each time: its P5–P95 rank. */
+  function bootstrap(peers, dated, on, rows) {
+    const draw = rng(ASSUME.seed), ranks = rows.map(() => []), pick = (xs) => xs.map(() => xs[Math.floor(draw() * xs.length)]);
     for (let b = 0; b < ASSUME.bootstrap; b++) {
       const fm = fitMultiple(pick(peers), on.multiple), fo = fitOdds(pick(dated), on.odds);
-      note('multiple', fm.beta);
-      note('odds', fo.delta);
       rows.map((r, i) => ({ i, v: r.tvl * Math.exp(fm.lnMultiple(r)) * fo.odds(r) })).sort((x, y) => y.v - x.v).forEach((x, k) => ranks[x.i].push(k + 1));
     }
-    for (const k in draws) {
-      const xs = draws[k], m = mean(xs);
-      stats[k] = { se: Math.sqrt(mean(xs.map((x) => (x - m) ** 2))), holds: xs.filter((x) => x * full[k] > 0).length / xs.length };
-    }
     rows.forEach((r, i) => { r.rank_range = [0.05, 0.95].map((p) => Math.round(quantile(ranks[i], p))); });
-    return { n: ASSUME.bootstrap, stats };
+    return { n: ASSUME.bootstrap };
   }
 
   // --- farm plan
-  function usd(n) {
-    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e4) return '$' + Math.round(n / 1e3) + 'K';
-    if (n >= 100) return '$' + Math.round(n).toLocaleString('en-US');
-    if (n >= 1) return '$' + n.toFixed(2).replace(/\.00$/, '');
-    return n >= 0.1 ? '$' + n.toFixed(2) : '$' + n.toFixed(3).replace(/0$/, '');
-  }
+  const usd = (n) => '$' + (n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K'
+    : n >= 100 ? Math.round(n).toLocaleString('en-US') : n >= 1 ? n.toFixed(2).replace(/\.00$/, '') : n.toFixed(n >= 0.1 ? 2 : 3).replace(/(\.\d\d)0$/, '$1'));
   const riskRate = (age) => ASSUME.risk_per_year.find(([days]) => (age === null ? Infinity : age) < days)?.[1] ?? 0.015;
 
   /** The one action that qualifies a wallet, by category: [step, cost $, what it pays for, hands-on min, when]. */
   function actionFor(r, T, weeks) {
     const c = r.category || '', n = r.name, ch = r.chain, g = r.gas, t = usd(T);
-    if (r.family === 'lend') return [`Supply ${t} of USDC to ${n} on ${ch}, borrow ${usd(T * 0.2)} against it and keep the loan under 40% LTV: lending points weight borrowing.`, g * 3 + (T * 0.2 * 0.06 * r.hold) / 365, `3 transactions + 6%/yr on the loan`, 20, 'day 0'];
-    if (/Derivatives|Options|Synthetics|Prediction/.test(c)) return [`Deposit ${usd(T / 2)} of USDC as margin on ${n} (${ch}) and trade ${usd(T * 5)} a week at 1-2x in its most liquid market, closing each position the same day.`, g * 2 + T * 5 * 0.0005 * weeks, `0.05% fees on ${usd(T * 5)} a week`, 15 * weeks, 'weekly, 15 min'];
+    if (r.family === 'lend') return [`Supply ${t} of USDC to ${n} on ${ch}, borrow ${usd(T * 0.2)} against it and keep the loan under 40% LTV: lending points weight borrowing.`, g * 3 + (T * 0.2 * 0.06 * weeks) / 52, `3 transactions + 6%/yr on the loan`, 20, 'day 0'];
+    if (/Derivatives|Options|Synthetics|Prediction/.test(c)) return [`Deposit ${usd(T / 2)} of USDC as margin on ${n} (${ch}) and trade ${usd(T * 5)} a week at 1-2x in its deepest market, closed the same day.`, g * 2 + T * 5 * 0.0005 * weeks, `0.05% fees on ${usd(T * 5)} a week`, 15 * weeks, 'weekly, 15 min'];
     if (r.family === 'trade') return [`Add ${t} to ${n}'s deepest stablecoin or major-pair pool on ${ch} with a wide range, so it earns fees without rebalancing.`, g * 3, '3 transactions; fees offset drift', 20, 'day 0'];
     if (r.family === 'rwa') return [`Pass ${n}'s KYC, then mint or subscribe ${t} of its yield token on ${ch} in its own app.`, g * 2, '2 transactions; check the mint fee', 40, 'day 0-3, KYC'];
     if (r.family === 'stake') return [`Stake ${t} of the asset ${n} accepts on ${ch}; keep the receipt token in this wallet, as moving it can drop points.`, g * 2, '2 transactions', 15, 'day 0'];
-    if (r.family === 'vault') return [`Deposit ${t} of USDC into ${n}'s largest vault on ${ch}, opened from the app DefiLlama links, never an ad or a DM.`, g * 2, 'approve + deposit', 15, 'day 0'];
+    if (r.family === 'vault') return [`Deposit ${t} of USDC into ${n}'s largest vault on ${ch}.`, g * 2, 'approve + deposit', 15, 'day 0'];
     if (c === 'Chain') return [`Bridge ${t} onto ${n} by its official bridge and make five transactions across its two largest apps.`, g * 7 + 3, 'bridge fee + 7 transactions', 45, 'week 1'];
     return [`Use ${n}'s core product on ${ch} with ${t}: fund it, make one real transaction and keep a balance.`, g * 3, '3 transactions', 20, 'day 0'];
   }
-  /** A row's six steps for a ticket of T dollars, each costed in dollars and hands-on minutes. */
-  function stepsFor(r, T) {
-    const weeks = Math.round(r.hold / 7), g = r.gas, risk = riskRate(r.age);
+  /** A plan's ten tagged steps for a ticket of T dollars held for `weeks`; check and exit are its stop rules. */
+  function stepsFor(r, T, weeks) {
+    const g = r.gas, risk = riskRate(r.age), n = r.name, ch = r.chain, carry = (T * (risk + ASSUME.tbill_per_year) * weeks) / 52;
     return [
-      [`Fund a fresh wallet on ${r.chain} (${r.name}'s cheapest main chain, ~${usd(g)} a transaction) with the ${usd(T)} ticket; keep its seed offline.`, ASSUME.withdraw_fee_usd + g, 'withdrawal fee + 1 transaction', 10, 'day 0'],
-      actionFor(r, T, weeks),
-      [`Once a week open ${r.name}'s points page from its own app, keep the position above any minimum and make one qualifying action.`, g * weeks, weeks + ' transactions', 5 * weeks, 'weekly, 5 min'],
-      [`Hold ${r.hold} days (${weeks} weekly snapshots, a typical points season); the model gives ${Math.round(r.odds * 100)}% odds of a token within 12 months.`, (T * (risk + ASSUME.tbill_per_year) * r.hold) / 365, `contract loss at ${risk * 100}%/yr + T-bill yield forgone at ${ASSUME.tbill_per_year * 100}%/yr`, 0, 'day 1-' + r.hold],
-      [`Withdraw at day ${r.hold}, or at once if TVL falls 25% in a week, the contracts pause, or a claim page appears off ${r.name}'s domain.`, g * 2, '2 transactions', 10, 'day ' + r.hold],
-      [`If a token is announced, claim only on the domain you farmed, then set its fully diluted value against this board's ${usd(r.value_if_launched)} value if launched.`, g, '1 transaction', 15, 'launch day'],
-    ].map(([text, cost, what, min, when]) => ({ text, usd: cost, what, min, when }));
+      ['setup', `Make a fresh wallet for ${n} alone and keep its seed offline.`, 0, 'no transaction', 5, 'day 0'],
+      ['verify', `Open ${n} only from the site DefiLlama links, match its contract on the ${ch} explorer and find its audit.`, 0, 'reading', 10, 'day 0'],
+      ['check', `Go on only if TVL (${usd(r.tvl)}) has not fallen 25% in the week and no pause or exploit is posted.`, 0, 'stop rule', 5, 'day 0'],
+      ['fund', `Withdraw ${usd(T)} of USDC to the wallet on ${ch}, about ${usd(g)} a transaction.`, ASSUME.withdraw_fee_usd + g, 'withdrawal fee + 1 transaction', 10, 'day 0'],
+      ['act', ...actionFor(r, T, weeks)],
+      ['deepen', `In week 2, add the action ${n}'s points page weights most (a second market, a lock), inside the same ticket.`, g * 2, '2 transactions', 15, 'week 2'],
+      ['cadence', `Each week for ${weeks} weeks, check the points page, stay above any minimum and make one qualifying action.`, g * weeks + carry,
+        `${weeks} transactions + contract loss at ${risk * 100}%/yr + T-bill forgone at ${ASSUME.tbill_per_year * 100}%/yr`, 5 * weeks, 'weekly, 5 min'],
+      ['exit', `Withdraw at week ${weeks}, or at once if TVL falls below ${usd(r.tvl * 0.75)}, the contracts pause or a claim page appears off ${n}'s domain.`, g * 2, '2 transactions', 10, `week ${weeks} or trigger`],
+      ['records', 'Log each transaction hash, date and points balance: proof at the claim, and the cost basis.', 0, 'a spreadsheet', 10, 'each action'],
+      ['claim', `If a token launches, claim only on the domain you farmed; compare it with the board's ${usd(r.value_if_launched)} if launched.`, g, '1 transaction', 15, 'launch day'],
+    ].map(([tag, text, cost, what, min, when]) => ({ tag, text, usd: cost, what, min, when }));
   }
-  /** A row's costed verdict at ticket T and drop share s: airdrop = T × multiple × odds × s, net value and net per
-      hands-on hour set the verdict. Costs are a + b·T, so the plan pays from a ticket of a ÷ (multiple × odds ×
-      s − b), and at T it breaks even at odds of cost ÷ (T × multiple × s). */
-  function farmPlan(r, T, s = ASSUME.drop_share) {
-    const steps = stepsFor(r, T), cost = sum(steps, 'usd'), fixed = sum(stepsFor(r, 0), 'usd'), hours = sum(steps, 'min') / 60;
-    const expected = T * r.multiple * r.odds * s, net = expected - cost, edge = r.multiple * r.odds * s - (cost - fixed) / T, yr = r.hold / 365;
-    return { ticket: T, share: s, steps, cost, hours, expected, net, per_hour: net / hours, risk: T * riskRate(r.age) * yr, tbill: T * ASSUME.tbill_per_year * yr,
-      verdict: net <= 0 ? 'Watch' : net / hours >= ASSUME.hourly_bar_usd ? 'Farm' : 'Probe', min_ticket: edge > 0 ? fixed / edge : null, breakeven_odds: cost / (T * r.multiple * s) };
+  /** A costed verdict in a scenario {dep, mode, share, weeks, hz}: ticket T = dep dollars or dep bp of TVL; airdrop =
+      T × multiple × odds within hz months × share. Cost is a + b·T, so it pays from T = a ÷ (multiple × odds × share − b). */
+  function farmPlan(r, sc = ASSUME.scenario) {
+    const T = sc.mode === 'tvl' ? (r.tvl * sc.dep) / 1e4 : +sc.dep, s = +sc.share, weeks = +sc.weeks, odds = r.oddsAt[sc.hz];
+    const steps = stepsFor(r, T, weeks), cost = sum(steps, 'usd'), fixed = sum(stepsFor(r, 0, weeks), 'usd'), hours = sum(steps, 'min') / 60;
+    const expected = T * r.multiple * odds * s, net = expected - cost, edge = r.multiple * odds * s - (cost - fixed) / T, yr = weeks / 52;
+    return { ticket: T, share: s, weeks, odds, steps, cost, hours, expected, net, per_hour: net / hours, risk: T * riskRate(r.age) * yr, tbill: T * ASSUME.tbill_per_year * yr,
+      verdict: net <= 0 ? 'Watch' : net / hours >= ASSUME.hourly_bar_usd ? 'Farm' : 'Probe', min_ticket: edge > 0 ? fixed / edge : null,
+      breakeven_odds: cost / (T * r.multiple * s), breakeven_share: cost / (T * r.multiple * odds) };
   }
 
   // --- a farming book
-  const phaseOf = (s, hold) => (/weekly/.test(s.when) ? 'weekly' : s.when === 'launch day' ? 'claim' : s.when === 'day ' + hold ? 'exit' : s.min ? 'start' : 'carry');
-  /** Plans that pay, best net per hour first, while the capital lasts; a launch pays ticket × multiple × drop
-      share, and the payoff is read over all 2^n outcomes, launches taken as independent. */
+  /** Plans that pay, best net per hour first, while the capital lasts. A launch pays ticket × multiple × share; launches
+      independent, the payoff's distribution is built on a 1,000-step grid. */
   function bookFor(rows, capital) {
-    const picks = [], phase = Object.fromEntries(['start', 'weekly', 'carry', 'exit', 'claim'].map((k) => [k, { usd: 0, min: 0, n: 0 }]));
-    let used = 0, outcomes = [[0, 1]];
+    const picks = [];
+    let used = 0;
     for (const r of rows.slice().sort((a, b) => b.plan.per_hour - a.plan.per_hour)) {
       if (r.plan.net > 0 && used + r.plan.ticket <= capital) { picks.push(r); used += r.plan.ticket; }
     }
-    for (const r of picks) {
-      for (const s of r.plan.steps) {
-        const ph = phase[phaseOf(s, r.hold)];
-        ph.usd += s.usd;
-        ph.n++;
-        ph.min += /weekly/.test(s.when) ? s.min / Math.round(r.hold / 7) : s.min;
-      }
-      const win = r.plan.ticket * r.multiple * r.plan.share;
-      outcomes = outcomes.flatMap(([v, p]) => [[v, p * (1 - r.odds)], [v + win, p * r.odds]]);
-    }
-    const cost = sum(picks.map((r) => r.plan), 'cost'), expected = sum(picks.map((r) => r.plan), 'expected');
-    outcomes.sort((a, b) => a[0] - b[0]);
-    const at = (q) => { let c = 0; for (const [v, p] of outcomes) if ((c += p) >= q - 1e-12) return v - cost; return 0; };
-    return { capital: used, picks, cost, expected, net: expected - cost, hours: sum(picks.map((r) => r.plan), 'hours'), phase,
-      p10: at(0.1), median: at(0.5), p90: at(0.9), lose: outcomes.filter(([v]) => v < cost).reduce((s, [, p]) => s + p, 0), none: outcomes[0][1] };
+    const wins = picks.map((r) => r.plan.ticket * r.multiple * r.plan.share), bin = wins.reduce((s, w) => s + w, 0) / 1000 || 1;
+    const ks = wins.map((w) => Math.round(w / bin)), dist = new Array(ks.reduce((s, k) => s + k, 1)).fill(0);
+    dist[0] = 1;
+    // launch j moves a share `odds` of every outcome up by its win
+    picks.forEach((r, j) => {
+      for (let i = dist.length - 1 - ks[j]; i >= 0; i--) { dist[i + ks[j]] += dist[i] * r.plan.odds; dist[i] *= 1 - r.plan.odds; }
+    });
+    const plans = picks.map((r) => r.plan), cost = sum(plans, 'cost'), expected = sum(plans, 'expected');
+    const at = (q) => { let c = 0; for (let i = 0; i < dist.length; i++) if ((c += dist[i]) >= q - 1e-12) return i * bin - cost; return 0; };
+    return { capital: used, picks, cost, expected, net: expected - cost, hours: sum(plans, 'hours'), p10: at(0.1), median: at(0.5), p90: at(0.9),
+      lose: dist.reduce((s, p, i) => s + (i * bin < cost ? p : 0), 0), none: plans.reduce((s, p) => s * (1 - p.odds), 1) };
   }
 
   // --- the radar
@@ -374,7 +338,7 @@
     return { slug: p.slug, name: p.name, category: p.category, family: familyOf(p.category), chains: p.chains, list, tvl: p.tvl_usd, lt: Math.log(p.tvl_usd),
       ch7: p.change_7d, listed: p.listed_at, age: ageDays(asOf, p.listed_at), mcap: p.mcap_usd, lr: p.mcap_usd > 0 ? Math.log(p.mcap_usd / p.tvl_usd) : null, tok: isPreToken(p) ? 0 : 1 };
   }
-  /** The whole radar from one snapshot: ledger, terms, yardsticks, every pre-token row ranked, bootstrap. */
+  /** The whole radar from one snapshot: ledger, terms, range, every pre-token row ranked, bootstrap. */
   function scoreSnapshot(snap) {
     const watch = Object.fromEntries(snap.watchlist.map((s) => [s, true])), ledger = buildLedger(snap, watch), peers = [], dated = [], rows = [];
     const items = snap.protocols.map((p) => {
@@ -385,34 +349,26 @@
     });
     const mult = selectTerms('multiple', peers, fitMultiple, lnError), odd = selectTerms('odds', dated, fitOdds, logLoss), fit = mult.fit;
     const miss = misses(peers, mult.on), flat = misses(peers, {});
-    const range = { q: [0.1, 0.25, 0.75, 0.9].map((p) => quantile(miss[0], p)), typical: miss.map(typical), flat: flat.map(typical),
-      starter: typical(peers.map((q) => q.lr - starterLn(q))), holds: rangeHolds(miss[0]),
-      points: peers.map((q, i) => ({ name: q.name, mcap: q.mcap, fit: q.mcap / Math.exp(miss[0][i]) })) };
-    const scores = { calibration: calibration(dated, odd.on) };
-    // the odds one kept term at a time, for the drawer's ladder
-    const keys = odd.card.filter((c) => c.kept).map((c) => c.key);
-    const ladder = keys.map((k, i) => fitOdds(dated, Object.fromEntries(keys.slice(0, i + 1).map((x) => [x, true]))));
+    const range = { q: [0.1, 0.25, 0.75, 0.9].map((p) => quantile(miss[0], p)), typical: miss.map(typical), flat: flat.map(typical), holds: rangeHolds(miss[0]),
+      fits: peers.map((q, i) => q.mcap / Math.exp(miss[0][i])) };
     for (const q of items) {
       if (!['watch', 'early', 'offlist'].includes(q.list)) continue;
       // farm on the cheapest of the first three chains DefiLlama lists
       const chain = (q.chains.length ? q.chains : ['Ethereum']).slice(0, 3).sort((a, b) => gasOf(a) - gasOf(b))[0], terms = {};
       for (const t of ['family', 'growth', 'size', 'age']) terms[t] = Math.exp(t === 'family' ? fit.levelLn(q.family) : fit.termLn(t, q));
-      const r = { ...q, chain, gas: gasOf(chain), hold: q.age !== null && q.age < 180 ? 120 : 90, kin: ledger.kin[q.slug] || null, terms, multiple: Math.exp(fit.lnMultiple(q)) };
+      const r = { ...q, chain, gas: gasOf(chain), kin: ledger.kin[q.slug] || null, terms, multiple: Math.exp(fit.lnMultiple(q)) };
       r.odds = odd.fit.odds(q);
-      r.ladder = ladder.map((f) => f.odds(q));
+      r.oddsAt = Object.fromEntries([3, 6, 12, 24].map((m) => [m, Math.max(ASSUME.odds_floor, odd.fit.within(q, (m * 365) / 12))]));
       r.value_if_launched = Math.round(r.tvl * r.multiple);
       r.implied = Math.max(1, Math.round(r.tvl * r.multiple * r.odds));
       r.range = [1, 2].map((i) => Math.round(r.implied * Math.exp(range.q[i])));
-      r.plan = farmPlan(r, ASSUME.ticket_usd);
+      r.plan = farmPlan(r);
       rows.push(r);
     }
     rows.sort((a, b) => b.implied - a.implied || (a.slug < b.slug ? -1 : 1)).forEach((r, i) => { r.rank = i + 1; });
-    const full = {};
-    for (const t in fit.beta) full['multiple.' + t] = fit.beta[t];
-    for (const t in odd.fit.delta) full['odds.' + t] = odd.fit.delta[t];
-    const boot = bootstrap(peers, dated, { multiple: mult.on, odds: odd.on }, rows, full);
+    const boot = bootstrap(peers, dated, { multiple: mult.on, odds: odd.on }, rows);
     return { as_of: snap.as_of, source: snap.source, floor: snap.floor_usd, ledger, card: [...mult.card, ...odd.card], err: { multiple: [mult.flat, mult.err], odds: [odd.flat, odd.err] },
-      fit, odds: odd.fit, ladder: keys, range, scores, boot, peers, rows,
+      fit, odds: odd.fit, range, boot, peers, rows,
       counts: { protocols: snap.protocols.length, watchlist: snap.watchlist.length, peers: peers.length, dated: dated.length } };
   }
 

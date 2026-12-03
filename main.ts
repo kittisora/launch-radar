@@ -1,13 +1,14 @@
-// Launch Radar v5: token-radar-01 entry (Node 22, standard library only).
+// Launch Radar v6: token-radar-01 entry (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>), scores it with
 // dashboard/model.js (the same file the page runs, so board.json and the screen are one arithmetic),
 // checks the ledger and the board against the gate's shape, then writes to /output (or MAKEFUN_OUTPUT_DIR):
 //   board.json    the ranked board, one row per pre-token protocol with its value range, rank range and
 //                 costed farm plan, and a summary holding the model card (both parts' errors on both held-out
-//                 tests, kept or dropped, the controls included), the bootstrap, the yardsticks, the range
-//                 check, the ledger and the farming book a $25K budget buys
-//   data.js       the snapshot and the board's (slug, rank, value, net per hour) rows, for the page to recompute
+//                 tests, kept or dropped), the odds fit, the flat-multiple yardstick, the range check,
+//                 the ledger, the default scenario and the farming book a $25K budget buys
+//   data.js       the snapshot, the board's (slug, rank, value, net per hour) rows and the model's seal, for the
+//                 page to recompute and compare
 //   dashboard/    the page, copied as is;  screenshots/  its three captures
 //   dossier.json  written last by the vendored make.fun library, as the scorer rebuilds it
 //
@@ -45,10 +46,10 @@ if (!Array.isArray(snapshot?.protocols) || !Array.isArray(snapshot?.watchlist) |
 }
 const radar = RadarModel.scoreSnapshot(snapshot);
 
-interface Step { text: string; usd: number; what: string; min: number; when: string }
+interface Step { tag: string; text: string; usd: number; what: string; min: number; when: string }
 const usd = RadarModel.usd as (n: number) => string;
 const stepText = (s: Step): string =>
-  `${s.text} Cost: ${usd(s.usd)} (${s.what}). Time: ${s.min ? `${s.min} min hands-on` : 'no hands-on time'}${s.when ? `, ${s.when}` : ''}.`.slice(0, 600);
+  `${s.tag[0]!.toUpperCase() + s.tag.slice(1)}: ${s.text} Cost: ${usd(s.usd)} (${s.what}). Time: ${s.min ? `${s.min} min hands-on` : 'no hands-on time'}${s.when ? `, ${s.when}` : ''}.`.slice(0, 600);
 const r4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 const cents = (n: number): number => Math.round(n * 100) / 100;
 
@@ -79,10 +80,11 @@ const rows = radar.rows.map((r: any) => ({
   rank_p5_p95_of_bootstrap: r.rank_range,
   farm: {
     chain: r.chain,
-    ticket_usd: RadarModel.ASSUME.ticket_usd,
-    drop_share: RadarModel.ASSUME.drop_share,
-    hold_days: r.hold,
-    steps: r.plan.steps.map((s: Step) => ({ cost_usd: cents(s.usd), hands_on_min: s.min, when: s.when })),
+    ticket_usd: cents(r.plan.ticket),
+    drop_share: r.plan.share,
+    weeks_held: r.plan.weeks,
+    launch_odds_used: r4(r.plan.odds),
+    steps: r.plan.steps.map((s: Step) => ({ tag: s.tag, cost_usd: cents(s.usd), hands_on_min: s.min, when: s.when })),
     all_in_cost_usd: cents(r.plan.cost),
     smart_contract_risk_usd: cents(r.plan.risk),
     t_bill_forgone_usd: cents(r.plan.tbill),
@@ -93,6 +95,7 @@ const rows = radar.rows.map((r: any) => ({
     verdict: r.plan.verdict,
     pays_from_ticket_usd: r.plan.min_ticket === null ? null : Math.ceil(r.plan.min_ticket),
     breakeven_odds_12m: r4(r.plan.breakeven_odds),
+    breakeven_drop_share: r4(r.plan.breakeven_share),
   },
 }));
 
@@ -134,12 +137,12 @@ function boardIssue(): string | null {
 const issue = boardIssue();
 if (issue !== null) fail(`the model wrote a board the gate refuses: ${issue}`);
 
-/** The farming book at the default capital: the plans it takes, the season by phase and its spread of outcomes. */
+/** The farming book at the default capital and scenario: the plans it takes and its spread of outcomes. */
 function bookSummary(b: any) {
   return {
     capital_usd: RadarModel.ASSUME.book_usd,
     capital_used_usd: b.capital,
-    plans: b.picks.map((r: any) => ({ slug: r.slug, ticket_usd: r.plan.ticket, launch_odds_12m: r4(r.odds), net_usd: cents(r.plan.net) })),
+    plans: b.picks.map((r: any) => ({ slug: r.slug, ticket_usd: r.plan.ticket, launch_odds_12m: r4(r.plan.odds), net_usd: cents(r.plan.net) })),
     expected_airdrop_usd: cents(b.expected),
     all_in_cost_usd: cents(b.cost),
     expected_net_usd: cents(b.net),
@@ -147,10 +150,7 @@ function bookSummary(b: any) {
     chance_of_a_loss: r4(b.lose),
     chance_no_token_launches: r4(b.none),
     hands_on_hours: r4(b.hours),
-    // hands-on minutes are per week for the weekly phase and in total for the others
-    by_phase: Object.fromEntries(
-      Object.entries(b.phase).map(([k, p]: [string, any]) => [k, { steps: p.n, cost_usd: cents(p.usd), [k === 'weekly' ? 'hands_on_min_per_week' : 'hands_on_min']: r4(p.min) }]),
-    ),
+    scenario: RadarModel.ASSUME.scenario,
   };
 }
 
@@ -161,9 +161,10 @@ const fit = radar.fit;
 const rng = radar.range;
 const pair = (xs: number[]) => ({ leave_one_out: r4(xs[0]!), walk_forward: r4(xs[1]!) });
 const summary = {
-  model: 'launch-radar-5: implied value = TVL x peer multiple x 12-month launch odds; peer multiple = family level x the slopes kept; launch odds = a logistic in the terms kept, read one year ahead; a term counts only if it lowers the held-out error on both tests (leave-one-out and walk-forward), else it is x1; three noise controls per part must fail',
+  model: 'launch-radar-6: implied value = TVL x peer multiple x 12-month launch odds; peer multiple = family level x the slopes kept; launch odds = a logistic in the terms kept, read one year ahead; a term counts only if it lowers the held-out error on both tests (leave-one-out and walk-forward), else it is x1',
   as_of: radar.as_of,
   source: radar.source,
+  model_seal: RadarModel.seal,
   held_out_tests: {
     A: 'leave-one-out: every item predicted by a fit without it',
     B: `walk-forward: items sorted by listing date (undated first), cut into ${RadarModel.ASSUME.walk_blocks} blocks; each block from the second on predicted by a fit on the older blocks only`,
@@ -177,9 +178,6 @@ const summary = {
     leave_one_out: { without: r4(c.loo[0]), with: r4(c.loo[1]) },
     walk_forward: { without: r4(c.walk[0]), with: r4(c.walk[1]) },
     kept: c.kept,
-    bootstrap: radar.boot.stats[`${c.part}.${c.key}`] && c.kept
-      ? { se: r4(radar.boot.stats[`${c.part}.${c.key}`].se), sign_holds: r4(radar.boot.stats[`${c.part}.${c.key}`].holds), refits: radar.boot.n }
-      : null,
   })),
   multiple_fit: {
     peers: radar.counts.peers,
@@ -194,13 +192,11 @@ const summary = {
     logit_shifts: Object.fromEntries(Object.keys(radar.odds.delta).map((t) => [t, r4(radar.odds.delta[t])])),
     growth_clip_pct: [r4(radar.odds.lo), r4(radar.odds.hi)],
     log_loss: { base_rate: pair(radar.err.odds[0]), model: pair(radar.err.odds[1]) },
-    record_by_years_listed: radar.scores.calibration.map((c: any) => ({ years: [c.from, c.to], protocols: c.n, record_a_token: r4(c.share), model_held_out: r4(c.p) })),
   },
   range: {
     held_out_miss_quantiles_ln: { p10: r4(rng.q[0]), p25: r4(rng.q[1]), p75: r4(rng.q[2]), p90: r4(rng.q[3]) },
     typical_miss_x: pair(rng.typical),
     flat_multiple_miss_x: pair(rng.flat),
-    kit_starter_formula_miss_x: r4(rng.starter),
     inside_p25_p75_leave_one_out: { share: r4(rng.holds[0]), stated: 0.5 },
     inside_p10_p90_leave_one_out: { share: r4(rng.holds[1]), stated: 0.8 },
   },
@@ -216,7 +212,7 @@ const summary = {
 };
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ summary, rows })}\n`);
 const checks = rows.map((r: any) => [r.slug, r.rank, r.implied_value_usd, r.farm.net_per_hour_usd]);
-writeFileSync(join(out, 'data.js'), `window.RADAR_INPUT = ${JSON.stringify(snapshot)};\nwindow.RADAR_BOARD = ${JSON.stringify(checks)};\n`);
+writeFileSync(join(out, 'data.js'), `window.RADAR_INPUT = ${JSON.stringify(snapshot)};\nwindow.RADAR_BOARD = ${JSON.stringify(checks)};\nwindow.RADAR_SEAL = ${JSON.stringify(RadarModel.seal)};\n`);
 
 function copyFiles(from: string, to: string): string[] {
   if (!existsSync(from)) return [];
