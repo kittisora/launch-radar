@@ -1,8 +1,10 @@
-/* Launch Radar's model: the one file main.ts runs to write board.json and the page runs to show its
-   work, so the board and the screen are the same arithmetic. Every term is fitted from the snapshot's
-   own figures or stated below as an assumption; no protocol is scored by its name.
+/* Launch Radar v2 model: the one file main.ts runs to write board.json and the page runs to show its
+   work, so the board and the screen are the same arithmetic. No protocol is scored by its name.
 
-   implied value = TVL x peer multiple(family, TVL) x growth(7d) x launch odds(12 months | tokenless age)  */
+   implied value = TVL x peer multiple x launch odds(12 months | tokenless age)
+   peer multiple = family level x size term x growth term, each term fitted on the snapshot's traded tokens
+   and kept only if it lowers the error on BOTH held-out tests (selectTerms): (A) leave-one-out and
+   (B) five listing-date blocks, each predicted by a fit on the other four. A dropped term counts as x1. */
 (function (root, make) {
   var api = make();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -10,18 +12,18 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  /** What the snapshot cannot fit, stated once; the Model tab prints this object. */
+  /** What the snapshot cannot fit, stated once; the Model tab prints it. */
   var ASSUME = {
-    growth_clamp: [-30, 60], // a week's TVL change, in per cent, capped both ways
-    growth_weeks: 4, // the weekly trend is carried four weeks forward...
-    growth_decay: 0.5, // ...halving each week (exponent 1 + .5 + .25 + .125)
+    date_blocks: 5, // test B: items sorted by listing date (undated first), cut into 5 blocks
+    growth_tail: 0.05, // the growth term clips a week's change at the training peers' 5th/95th percentiles
+    age_bins: [0, 90, 180, 365, 540, 730, 1095, 1460, 99999], // launch-curve cohorts, in days listed
     odds_horizon_days: 365, // launch odds are for the next twelve months
-    odds_floor: 0.03, // no protocol's odds go below 3%
+    odds_floor: 0.03, // no cohort's odds go below 3%: the oldest show no further launches, not proof of none
     community_share: 0.1, // share of a launch's value paid to depositors, pro rata to TVL
-    ticket_usd: 1000, // the farm plan's standard position
+    ticket_usd: 5000, // the farm plan's position: gas is noise at this size, and it exits any pool on the board
+    hourly_bar_usd: 25, // Farm when net value per hands-on hour clears this; Probe when net is merely positive
+    withdraw_fee_usd: 1, // exchange withdrawal fee to fund the farming wallet
     risk_per_year: [[365, 0.05], [1095, 0.03], [Infinity, 0.015]], // smart-contract loss rate by age
-    shrink_grid: [0, 1, 2, 4, 8, 16, 32, 1e9], // prior weights tried, picked by held-out error
-    age_bins: [0, 90, 180, 365, 540, 730, 1095, 1460, 99999],
   };
 
   /** Category -> family: the peer group whose traded tokens price a pre-token protocol. */
@@ -48,17 +50,16 @@
     Sonic: 0.02, Arc: 0.02, Flare: 0.02, Kava: 0.02, Cosmos: 0.02, Noble: 0.02, Ripple: 0.001, Stellar: 0.001, Algorand: 0.001, Hedera: 0.001 };
   function gasOf(chain) { return GAS[chain] === undefined ? 0.25 : GAS[chain]; }
 
-  /** The house's own watchlist rule (quoted from the snapshot's notes): it only filters, never scores. */
-  var SET_ASIDE = /^(Bridge|Canonical Bridge|Liquid Staking|Liquid Restaking|Restaked BTC|CEX)$/;
-  function passesHouseRule(p) {
-    return !SET_ASIDE.test(p.category || '') && !/\s(v\d+(\.\d+)?|\d+\.\d+)$/i.test(p.name) &&
-      !/\b(wrapped|staked|staking)\b/i.test(p.name) && !/^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i.test(p.name);
-  }
   function isPreToken(p) { return p.mcap_usd === null && p.gecko_id === null && p.symbol === null; }
-
   function median(xs) {
     var s = xs.slice().sort(function (a, b) { return a - b; }), m = s.length >> 1;
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+  function mean(xs) { return xs.reduce(function (s, x) { return s + x; }, 0) / xs.length; }
+  function sum(xs, key) { return xs.reduce(function (s, x) { return s + x[key]; }, 0); }
+  function quantile(xs, q) {
+    var s = xs.slice().sort(function (a, b) { return a - b; }), i = q * (s.length - 1), lo = Math.floor(i);
+    return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo);
   }
   function clamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
   function ageDays(asOf, listed) {
@@ -66,77 +67,94 @@
     return Math.max(0, Math.floor((Date.parse(asOf + 'T00:00:00Z') - Date.parse(listed + 'T00:00:00Z')) / 864e5));
   }
 
-  /** Peer multiples: ln(mcap / TVL) of every traded token = family level + b x (ln TVL - ln TVL ref).
-      b, the size elasticity, is an OLS slope over the peers; each family's level is its median
-      size-adjusted ln multiple, shrunk toward the all-peer median with weight n / (n + k). Both k and
-      whether b is used at all are picked by leave-one-out error: every peer priced without itself. */
-  function fitMultiples(peers) {
-    var lt0 = 0;
-    peers.forEach(function (p) { lt0 += p.lt / peers.length; });
-    function slope(skip) {
-      var n = 0, mx = 0, my = 0, sxy = 0, sxx = 0;
-      peers.forEach(function (q, j) { if (j !== skip) { n++; mx += q.lt; my += q.lr; } });
-      mx /= n; my /= n;
-      peers.forEach(function (q, j) { if (j !== skip) { sxy += (q.lt - mx) * (q.lr - my); sxx += (q.lt - mx) * (q.lt - mx); } });
-      return sxy / sxx;
-    }
-    function level(fam, skip, k, b) { // family's ln multiple at the reference TVL
-      var same = [], rest = [];
-      peers.forEach(function (q, j) {
-        if (j === skip) return;
-        var a = q.lr - b * (q.lt - lt0);
-        rest.push(a);
-        if (q.fam === fam) same.push(a);
-      });
-      var g = median(rest);
-      if (!same.length) return g;
-      var w = same.length / (same.length + k);
-      return w * median(same) + (1 - w) * g;
-    }
-    var trials = ASSUME.shrink_grid.map(function (k) {
-      var e0 = 0, e1 = 0;
-      peers.forEach(function (p, i) {
-        var b = slope(i);
-        e0 += Math.abs(p.lr - level(p.fam, i, k, 0));
-        e1 += Math.abs(p.lr - level(p.fam, i, k, b) - b * (p.lt - lt0));
-      });
-      return { k: k, err: e0 / peers.length, err_size: e1 / peers.length };
+  // ------------------------------------------------------------------ ledger: every protocol, once
+  /** Buckets in the order they are tried; the first that applies wins, so they are disjoint. The house's
+      watchlist rule (RULES, "The snapshot") only sorts protocols into buckets: it never scores one. */
+  var LEDGER = [
+    ['watch', 'board', 'Watchlist'], ['early', 'board', 'Early, under floor'], ['offlist', 'board', 'Off-list, over floor'],
+    ['peer', 'live', 'Priced peers'], ['token', 'live', 'No market cap'],
+    ['cex', 'aside', 'CEX'], ['bridge', 'aside', 'Bridge'], ['staked', 'aside', 'Liquid staking'], ['name', 'aside', 'Wrapped/staked/vN name'],
+  ];
+  var NAME_RULE = /\s(v\d+(\.\d+)?|\d+\.\d+)$|\b(wrapped|staked|staking)\b|^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
+  function bucketOf(p, onWatch, floor) {
+    var c = p.category || '';
+    if (onWatch) return 'watch';
+    if (c === 'CEX') return 'cex';
+    if (!isPreToken(p)) return p.mcap_usd > 0 ? 'peer' : 'token';
+    if (/^(Canonical )?Bridge$/.test(c)) return 'bridge';
+    if (/^(Liquid Staking|Liquid Restaking|Restaked BTC)$/.test(c)) return 'staked';
+    if (NAME_RULE.test(p.name)) return 'name';
+    return p.tvl_usd < floor ? 'early' : 'offlist';
+  }
+  /** Places every protocol and throws unless the buckets sum to the snapshot exactly, each slug once. */
+  function buildLedger(snap, watch) {
+    var n = {}, of = {};
+    LEDGER.forEach(function (b) { n[b[0]] = 0; });
+    snap.protocols.forEach(function (p) {
+      if (of[p.slug]) throw new Error('ledger: ' + p.slug + ' twice');
+      of[p.slug] = bucketOf(p, watch[p.slug], snap.floor_usd);
+      n[of[p.slug]]++;
     });
-    var best = { k: 0, size: false, err: Infinity };
-    trials.forEach(function (t) {
-      if (t.err < best.err - 1e-12) best = { k: t.k, size: false, err: t.err };
-      if (t.err_size < best.err - 1e-12) best = { k: t.k, size: true, err: t.err_size };
-    });
-    var b = best.size ? slope(-1) : 0, fams = {};
-    Object.keys(FAMILIES).forEach(function (f) {
-      var n = peers.filter(function (p) { return p.fam === f; }).length;
-      fams[f] = { label: FAMILIES[f][0], n: n, lr: level(f, -1, best.k, b) };
-      fams[f].multiple = Math.exp(fams[f].lr);
-    });
-    return {
-      n: peers.length, global: Math.exp(median(peers.map(function (p) { return p.lr; }))), k: best.k, b: b, ref_tvl: Math.exp(lt0),
-      best_err: best.err, trials: trials, families: fams,
-      multiple: function (fam, tvl) { return Math.exp(fams[fam].lr + b * (Math.log(tvl) - lt0)); },
-    };
+    var buckets = LEDGER.map(function (b) { return { key: b[0], group: b[1], label: b[2], n: n[b[0]] }; });
+    var total = sum(buckets, 'n');
+    if (total !== snap.protocols.length) throw new Error('ledger: ' + total + ' placed of ' + snap.protocols.length);
+    return { total: total, of: of, buckets: buckets };
   }
 
-  /** Launch curve: the share of protocols that already trade a token, by tokenless-or-not age, made
-      non-decreasing (pooled adjacent violators). A tokenless protocol's 12-month launch odds are the
-      share of the not-yet-launched peers that launched over the next 365 days of age. */
-  function fitLaunchCurve(protocols, asOf) {
-    var bins = ASSUME.age_bins, pts = [], known = 0, undated = 0, undatedTok = 0;
-    for (var i = 0; i + 1 < bins.length; i++) pts.push({ lo: bins[i], hi: bins[i + 1], n: 0, tok: 0, sumAge: 0 });
-    protocols.forEach(function (p) {
-      if (p.category === 'CEX') return;
-      var a = ageDays(asOf, p.listed_at), t = isPreToken(p) ? 0 : 1;
-      if (a === null) { undated++; undatedTok += t; return; }
-      known++;
-      var b = pts.filter(function (x) { return a >= x.lo && a < x.hi; })[0];
-      b.n++; b.tok += t; b.sumAge += a;
+  // ------------------------------------------------------------------ peer multiple
+  /** Least-squares slopes of y on the columns of X; centring absorbs the intercept. */
+  function olsSlopes(X, y) {
+    var k = X.length ? X[0].length : 0, my = mean(y), mx = [], A = [], i, j, c;
+    for (j = 0; j < k; j++) { mx[j] = mean(X.map(function (r) { return r[j]; })); A[j] = []; for (c = 0; c <= k; c++) A[j][c] = 0; }
+    X.forEach(function (r, n) {
+      for (i = 0; i < k; i++) {
+        for (j = 0; j < k; j++) A[i][j] += (r[i] - mx[i]) * (r[j] - mx[j]);
+        A[i][k] += (r[i] - mx[i]) * (y[n] - my);
+      }
     });
-    pts = pts.filter(function (b) { return b.n > 0; }).map(function (b) { return { age: b.sumAge / b.n, n: b.n, raw: b.tok / b.n, share: b.tok / b.n }; });
-    // pool adjacent violators, weighted by n
-    var blocks = [];
+    for (i = 0; i < k; i++) for (j = 0; j < k; j++) if (j !== i) { var f = A[j][i] / A[i][i]; for (c = i; c <= k; c++) A[j][c] -= f * A[i][c]; }
+    return A.map(function (r, i) { return r[k] / r[i]; });
+  }
+
+  /** ln(mcap / TVL) = family level + b x (ln TVL - mean ln TVL) + c x ln(1 + 7-day change, clipped).
+      b and c are least squares over the training peers; a family's level is its median after them, shrunk
+      toward the all-peer median with weight n / (n + k), where k = (within-family spread / between-family
+      spread)^2, both median absolute deviations. `on` names the terms in use; one left out stays at 0. */
+  function fitMultiple(train, on) {
+    var g7 = train.map(function (q) { return q.ch7 === null ? 0 : q.ch7; });
+    var f = { on: on, lt0: mean(train.map(function (q) { return q.lt; })), lo: quantile(g7, ASSUME.growth_tail), hi: quantile(g7, 1 - ASSUME.growth_tail), b: 0, c: 0, k: 0, levels: {} };
+    function growthX(ch7) { return Math.log(1 + clamp(ch7 === null ? 0 : ch7, f.lo, f.hi) / 100); }
+    var cols = ['size', 'growth'].filter(function (t) { return on[t]; });
+    var beta = olsSlopes(train.map(function (q) { return cols.map(function (t) { return t === 'size' ? q.lt - f.lt0 : growthX(q.ch7); }); }), train.map(function (q) { return q.lr; }));
+    cols.forEach(function (t, i) { f[t === 'size' ? 'b' : 'c'] = beta[i]; });
+    f.sizeLn = function (tvl) { return f.b * (Math.log(tvl) - f.lt0); };
+    f.growthLn = function (ch7) { return f.c ? f.c * growthX(ch7) : 0; };
+    var rest = train.map(function (q) { return q.lr - f.sizeLn(q.tvl) - f.growthLn(q.ch7); });
+    f.global = median(rest);
+    if (on.family) {
+      var by = {};
+      train.forEach(function (q, i) { (by[q.fam] = by[q.fam] || []).push(rest[i]); });
+      var fams = Object.keys(by), meds = fams.map(function (k) { return median(by[k]); }), mid = median(meds);
+      var within = median([].concat.apply([], fams.map(function (k, i) { return by[k].map(function (x) { return Math.abs(x - meds[i]); }); })));
+      var between = median(meds.map(function (m) { return Math.abs(m - mid); }));
+      f.k = Math.pow(within / Math.max(between, 1e-6), 2);
+      fams.forEach(function (k, i) { var w = by[k].length / (by[k].length + f.k); f.levels[k] = w * meds[i] + (1 - w) * f.global; });
+    }
+    f.levelLn = function (fam) { return f.levels[fam] === undefined ? f.global : f.levels[fam]; };
+    f.lnMultiple = function (q) { return f.levelLn(q.fam) + f.sizeLn(q.tvl) + f.growthLn(q.ch7); };
+    return f;
+  }
+
+  // ------------------------------------------------------------------ launch odds
+  /** Launch curve: the share of protocols that trade a token, by age since DefiLlama listed them, made
+      non-decreasing (pooled adjacent violators), one knot per pooled block. A tokenless protocol's
+      12-month odds are the share of its still-tokenless cohort that launches over the next 365 days. */
+  function fitLaunchCurve(items) {
+    var bins = ASSUME.age_bins, pts = [], blocks = [];
+    for (var i = 0; i + 1 < bins.length; i++) {
+      var inBin = items.filter(function (d) { return d.age >= bins[i] && d.age < bins[i + 1]; });
+      if (inBin.length) pts.push({ n: inBin.length, raw: sum(inBin, 'tok') / inBin.length, age: sum(inBin, 'age') / inBin.length });
+    }
     pts.forEach(function (p, i) {
       blocks.push({ from: i, to: i, n: p.n, v: p.raw });
       while (blocks.length > 1 && blocks[blocks.length - 2].v > blocks[blocks.length - 1].v) {
@@ -144,17 +162,16 @@
         blocks.push({ from: a.from, to: b.to, n: a.n + b.n, v: (a.v * a.n + b.v * b.n) / (a.n + b.n) });
       }
     });
-    // one knot per pooled block, at its n-weighted mean age, so the curve rises smoothly between them
     var knots = blocks.map(function (b) {
-      var n = 0, s = 0;
-      for (var j = b.from; j <= b.to; j++) { pts[j].share = b.v; n += pts[j].n; s += pts[j].age * pts[j].n; }
-      return { age: s / n, share: b.v, n: n };
+      var ageSum = 0;
+      pts.slice(b.from, b.to + 1).forEach(function (p) { p.share = b.v; ageSum += p.age * p.n; });
+      return { age: ageSum / b.n, share: b.v, n: b.n };
     });
     var oldest = pts[pts.length - 1].age;
     function share(a) {
       if (a <= knots[0].age) return knots[0].share;
       for (var j = 1; j < knots.length; j++) {
-        if (a <= knots[j].age) { var t = (a - knots[j - 1].age) / (knots[j].age - knots[j - 1].age); return knots[j - 1].share + t * (knots[j].share - knots[j - 1].share); }
+        if (a <= knots[j].age) return knots[j - 1].share + (a - knots[j - 1].age) / (knots[j].age - knots[j - 1].age) * (knots[j].share - knots[j - 1].share);
       }
       return knots[knots.length - 1].share;
     }
@@ -162,21 +179,59 @@
       var a = age === null ? oldest : age, f0 = share(a), f1 = share(a + ASSUME.odds_horizon_days);
       return Math.max(ASSUME.odds_floor, f0 >= 1 ? 0 : (f1 - f0) / (1 - f0));
     }
-    return { points: pts, knots: knots, known: known, undated: undated, undated_tokened: undatedTok, oldest: oldest, share: share, odds: odds };
+    return { points: pts, knots: knots, oldest: oldest, share: share, odds: odds };
+  }
+  function fitConstantShare(items) { var s = sum(items, 'tok') / items.length; return { share: function () { return s; } }; }
+
+  // ------------------------------------------------------------------ two held-out tests, term by term
+  function byListing(x, y) {
+    var a = x.listed || '', b = y.listed || '';
+    return a < b ? -1 : a > b ? 1 : x.slug < y.slug ? -1 : 1;
+  }
+  /** Mean held-out loss of a fitting rule: [A] leave-one-out; [B] items sorted by listing date (undated
+      first), cut into five blocks, each predicted by a fit on the other four: older eras predict newer. */
+  function heldOut(items, fit, loss) {
+    var n = items.length, K = ASSUME.date_blocks, a = 0, b = 0, order = items.slice().sort(byListing);
+    items.forEach(function (q, i) { a += loss(fit(items.filter(function (_, j) { return j !== i; })), q); });
+    for (var blk = 0; blk < K; blk++) {
+      var inBlk = function (_, r) { return Math.floor(r * K / n) === blk; };
+      var model = fit(order.filter(function (q, r) { return !inBlk(q, r); }));
+      order.filter(inBlk).forEach(function (q) { b += loss(model, q); });
+    }
+    return [a / n, b / n];
+  }
+  function lnError(f, q) { return Math.abs(q.lr - f.lnMultiple(q)); }
+  function logLoss(f, d) { var p = clamp(f.share(d.age), 1e-3, 1 - 1e-3); return -Math.log(d.tok ? p : 1 - p); }
+
+  var CANDIDATES = [
+    ['family', 'Family level', function (f) { return 'k = ' + f.k.toFixed(1) + ', ' + Object.keys(f.levels).length + ' family medians'; }],
+    ['size', 'Size elasticity', function (f) { return 'b = ' + f.b.toFixed(3) + ': mcap grows as TVL^' + (1 + f.b).toFixed(2); }],
+    ['growth', '7-day growth', function (f) { return 'c = ' + f.c.toFixed(2) + ' on 7d clipped to ' + f.lo.toFixed(0) + '%..+' + f.hi.toFixed(1) + '%'; }],
+  ];
+  /** Forward selection: each candidate joins the multiple only if it lowers the held-out error on both
+      tests against the terms kept before it; then the age curve is tested against one constant share. */
+  function selectTerms(peers, dated) {
+    var on = {}, card = [];
+    CANDIDATES.forEach(function (t) {
+      var was = on, now = Object.assign({}, on);
+      now[t[0]] = true;
+      var e0 = heldOut(peers, function (tr) { return fitMultiple(tr, was); }, lnError);
+      var e1 = heldOut(peers, function (tr) { return fitMultiple(tr, now); }, lnError);
+      var kept = e1[0] < e0[0] && e1[1] < e0[1];
+      card.push({ key: t[0], term: t[1], part: 'peer multiple', param: t[2](fitMultiple(peers, now)), metric: 'mean |ln error| of mcap', n: peers.length, loo: [e0[0], e1[0]], blocks: [e0[1], e1[1]], kept: kept });
+      if (kept) on = now;
+    });
+    var final = fitMultiple(peers, on); // a kept term shows its parameter in the final fit, a dropped one in its trial
+    CANDIDATES.forEach(function (t, i) { if (card[i].kept) card[i].param = t[2](final); });
+    var c0 = heldOut(dated, fitConstantShare, logLoss), c1 = heldOut(dated, fitLaunchCurve, logLoss), curve = fitLaunchCurve(dated), ks = curve.knots;
+    var rise = Math.round(ks[0].share * 100) + '% → ' + Math.round(ks[ks.length - 1].share * 100) + '% with a token';
+    card.push({ key: 'age', term: 'Tokenless age', part: 'launch odds', param: rise + ', ' + ks.length + ' pooled knots over ' + curve.points.length + ' age cohorts', metric: 'log loss of token or not', n: dated.length,
+      loo: [c0[0], c1[0]], blocks: [c0[1], c1[1]], kept: c1[0] < c0[0] && c1[1] < c0[1] });
+    on.age = card[card.length - 1].kept;
+    return { on: on, card: card };
   }
 
-  function growthFactor(ch7) {
-    if (ch7 === null) return 1;
-    var g = clamp(ch7, ASSUME.growth_clamp[0], ASSUME.growth_clamp[1]) / 100, e = 0;
-    for (var w = 0; w < ASSUME.growth_weeks; w++) e += Math.pow(ASSUME.growth_decay, w);
-    return Math.pow(1 + g, e);
-  }
-  function riskRate(age) {
-    var a = age === null ? Infinity : age;
-    for (var i = 0; i < ASSUME.risk_per_year.length; i++) if (a < ASSUME.risk_per_year[i][0]) return ASSUME.risk_per_year[i][1];
-    return ASSUME.risk_per_year[ASSUME.risk_per_year.length - 1][1];
-  }
-
+  // ------------------------------------------------------------------ farm plan
   function usd(n) {
     if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
     if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
@@ -185,69 +240,78 @@
     if (n >= 1) return '$' + n.toFixed(2).replace(/\.00$/, '');
     return n >= 0.1 ? '$' + n.toFixed(2) : '$' + n.toFixed(3).replace(/0$/, '');
   }
-
-  /** The one action that qualifies a wallet, chosen by category. */
-  function actionFor(r, T) {
-    var c = r.category || '', n = r.name, ch = r.chain, t = usd(T);
-    if (r.family === 'lend') return ['Supply ' + t + ' of USDC to ' + n + ' on ' + ch + ', then borrow ' + usd(T * 0.2) + ' of another asset against it and keep the loan under 40% LTV: lending points usually weight borrowing.', t + ' at work, ~' + usd(r.gas * 3) + ' gas, ~' + usd(T * 0.2 * 0.06 * r.hold / 365) + ' borrow interest over the hold', '20 min'];
-    if (/Derivatives|Options|Synthetics|Prediction/.test(c)) return ['Deposit ' + usd(T / 2) + ' of USDC as margin on ' + n + ' (' + ch + ') and trade ' + usd(T * 5) + ' of volume a week at 1-2x in its most liquid market, closing each position the same day.', usd(T / 2) + ' margin, ~' + usd(T * 5 * 0.0005) + ' fees a week at 0.05%, ~' + usd(r.gas * 2) + ' gas', '15 min a week'];
-    if (r.family === 'trade') return ['Add ' + t + ' to ' + n + "'s deepest stablecoin or major-pair pool on " + ch + ' with a wide range, so it earns fees without weekly rebalancing.', t + ' at work, ~' + usd(r.gas * 3) + ' gas, impermanent loss on volatile pairs', '20 min'];
-    if (r.family === 'rwa') return ['Mint or subscribe ' + t + ' of ' + n + "'s yield token on " + ch + ' through its own app; issuers of real-world assets often require KYC before the first mint.', t + ' at work, ~' + usd(r.gas * 2) + ' gas, any mint fee the issuer lists', '1-3 days of onboarding, 10 min to mint'];
-    if (r.family === 'stake') return ['Stake ' + t + ' of the asset ' + n + ' accepts on ' + ch + ' and keep the receipt token in the same wallet: moving it can drop your points.', t + ' at work, ~' + usd(r.gas * 2) + ' gas', '15 min, plus any unbonding wait at exit'];
-    if (r.family === 'vault') return ['Deposit ' + t + ' of USDC into ' + n + "'s largest vault on " + ch + ' (its top-TVL strategy), opened from the app reached through DefiLlama, never from an ad or a DM.', t + ' at work, ~' + usd(r.gas * 2) + ' gas for approve and deposit', '15 min'];
-    if (c === 'Chain') return ['Bridge ' + t + ' onto ' + n + ' through its official bridge and make five transactions across its two largest apps in the first week.', '~' + usd(r.gas * 7 + 3) + ' in bridge and network fees', '45 min in the first week'];
-    if (c === 'Insurance') return ['Underwrite ' + t + ' in one of ' + n + "'s cover pools on " + ch + ', or buy cover on a position you already hold.', t + ' at risk as cover capital, ~' + usd(r.gas * 2) + ' gas', '20 min'];
-    return ['Use ' + n + "'s core product on " + ch + ' with ' + t + ': fund it, make one real transaction and keep a balance in it.', t + ' at work, ~' + usd(r.gas * 3) + ' gas', '20 min'];
+  function riskRate(age) {
+    var a = age === null ? Infinity : age;
+    for (var i = 0; i < ASSUME.risk_per_year.length; i++) if (a < ASSUME.risk_per_year[i][0]) return ASSUME.risk_per_year[i][1];
+    return ASSUME.risk_per_year[ASSUME.risk_per_year.length - 1][1];
   }
 
-  /** A row's farm plan: steps with what they cost and how long they take, then the costed verdict. */
+  /** The one action that qualifies a wallet, by category: [step, cost $, what the cost is, hands-on min, elapsed]. */
+  function actionFor(r, T, weeks) {
+    var c = r.category || '', n = r.name, ch = r.chain, g = r.gas, t = usd(T);
+    if (r.family === 'lend') return ['Supply ' + t + ' of USDC to ' + n + ' on ' + ch + ', then borrow ' + usd(T * 0.2) + ' of another asset against it and keep the loan under 40% LTV: lending points usually weight borrowing.', g * 3 + T * 0.2 * 0.06 * r.hold / 365, '3 transactions + 6%/yr on the ' + usd(T * 0.2) + ' loan', 20];
+    if (/Derivatives|Options|Synthetics|Prediction/.test(c)) return ['Deposit ' + usd(T / 2) + ' of USDC as margin on ' + n + ' (' + ch + ') and trade ' + usd(T * 5) + ' of volume a week at 1-2x in its most liquid market, closing each position the same day.', g * 2 + T * 5 * 0.0005 * weeks, '0.05% fees on ' + usd(T * 5) + ' a week + 2 transactions', 15 * weeks, '15 min a week'];
+    if (r.family === 'trade') return ['Add ' + t + ' to ' + n + "'s deepest stablecoin or major-pair pool on " + ch + ' with a wide range, so it earns fees without weekly rebalancing.', g * 3, '3 transactions; fees earned offset any drift', 20];
+    if (r.family === 'rwa') return ['Pass ' + n + "'s KYC, then mint or subscribe " + t + ' of its yield token on ' + ch + ' through its own app.', g * 2, '2 transactions; check any mint fee the issuer lists', 40, '1-3 days to clear KYC'];
+    if (r.family === 'stake') return ['Stake ' + t + ' of the asset ' + n + ' accepts on ' + ch + ' and keep the receipt token in the same wallet: moving it can drop your points.', g * 2, '2 transactions', 15, 'unbonding wait at exit'];
+    if (r.family === 'vault') return ['Deposit ' + t + ' of USDC into ' + n + "'s largest vault on " + ch + ' (its top-TVL strategy), opened from the app reached through DefiLlama, never from an ad or a DM.', g * 2, 'approve + deposit', 15];
+    if (c === 'Chain') return ['Bridge ' + t + ' onto ' + n + ' through its official bridge and make five transactions across its two largest apps in the first week.', g * 7 + 3, 'bridge fee + 7 transactions', 45];
+    return ['Use ' + n + "'s core product on " + ch + ' with ' + t + ': fund it, make one real transaction and keep a balance in it.', g * 3, '3 transactions', 20];
+  }
+
+  /** A row's farm plan: six steps, each with its cost in dollars and its hands-on minutes, then the sums:
+      all-in cost, hours, expected airdrop, net value (airdrop - cost) and net per hour, which set the verdict. */
   function farmPlan(r) {
-    var T = ASSUME.ticket_usd, weeks = Math.round(r.hold / 7), act = actionFor(r, T);
-    var gasAll = r.gas * (3 + weeks + 2) + (r.category === 'Chain' ? 3 : 0);
-    var risk = T * riskRate(r.age) * r.hold / 365;
-    var expected = T * r.multiple * r.growth * r.odds * ASSUME.community_share;
-    var cost = gasAll + risk, ratio = expected / cost;
+    var T = ASSUME.ticket_usd, weeks = Math.round(r.hold / 7), g = r.gas, risk = T * riskRate(r.age) * r.hold / 365;
     var steps = [
-      ['Fund a fresh wallet on ' + r.chain + ' (the cheapest of ' + r.name + "'s main chains, ~" + usd(r.gas) + ' a transaction) with the ' + usd(T) + ' ticket plus ' + usd(Math.max(1, gasAll)) + ' for gas; keep its seed offline and use it for nothing else.', usd(Math.max(1, gasAll)) + ' gas budget', '10 min'],
-      act,
-      ['Once a week open ' + r.name + "'s points or rewards page from its own app, keep the position above any minimum and make one qualifying action (top-up, claim or roll).", '~' + usd(r.gas) + ' gas a week', '5 min a week'],
-      ['Hold ' + r.hold + ' days (' + weeks + ' weekly snapshots, a typical points season). The peers give it ' + Math.round(r.odds * 100) + '% odds of a token within 12 months.', '~' + usd(risk) + ' expected smart-contract loss at ' + riskRate(r.age) * 100 + '%/yr', r.hold + ' days'],
-      ['Exit early if ' + r.name + "'s TVL falls 25% in a week, its contracts are paused, or a claim page appears anywhere but its own domain.", '~' + usd(r.gas * 2) + ' gas to withdraw', '10 min'],
-      ['If a token is announced, claim only from the domain you farmed on, then compare its fully diluted value with this board\'s ' + usd(r.value_if_launched) + ' value-if-launched to judge whether the launch is rich or cheap.', 'claiming is free; ~' + usd(r.gas) + ' gas', '15 min on launch day'],
-    ];
-    var verdict = ratio >= 1.5 ? 'Farm' : ratio >= 0.75 ? 'Probe' : 'Watch';
-    return { steps: steps, expected: expected, gas: gasAll, risk: risk, cost: cost, ratio: ratio, verdict: verdict };
+      ['Fund a fresh wallet on ' + r.chain + ' (the cheapest of ' + r.name + "'s main chains, ~" + usd(g) + ' a transaction) with the ' + usd(T) + ' ticket; keep its seed offline and use it for nothing else.', ASSUME.withdraw_fee_usd + g, 'withdrawal fee + 1 transaction', 10],
+      actionFor(r, T, weeks),
+      ['Once a week open ' + r.name + "'s points page from its own app, keep the position above any minimum and make one qualifying action (top-up, claim or roll).", g * weeks, weeks + ' transactions', 5 * weeks, '5 min a week'],
+      ['Hold ' + r.hold + ' days (' + weeks + ' weekly snapshots, a typical points season); the peers give it ' + Math.round(r.odds * 100) + '% odds of a token within 12 months.', risk, 'expected smart-contract loss at ' + riskRate(r.age) * 100 + '%/yr', 0, r.hold + ' days'],
+      ['Withdraw at day ' + r.hold + ', or at once if TVL falls 25% in a week, the contracts pause, or a claim page appears off ' + r.name + "'s own domain.", g * 2, '2 transactions', 10],
+      ['If a token is announced, claim only from the domain you farmed on, then set its fully diluted value against this board\'s ' + usd(r.value_if_launched) + ' value-if-launched.', g, '1 transaction', 15, 'launch day'],
+    ].map(function (s) { return { text: s[0], usd: s[1], what: s[2], min: s[3], when: s[4] || '' }; });
+    var cost = sum(steps, 'usd'), hours = sum(steps, 'min') / 60, expected = T * r.multiple * r.odds * ASSUME.community_share;
+    var net = expected - cost, perHour = net / hours;
+    var verdict = net <= 0 ? 'Watch' : perHour >= ASSUME.hourly_bar_usd ? 'Farm' : 'Probe';
+    return { steps: steps, cost: cost, risk: risk, hours: hours, expected: expected, net: net, per_hour: perHour, verdict: verdict };
   }
 
-  /** The whole radar from one snapshot: peers fitted, every pre-token protocol scored, ranked. */
+  // ------------------------------------------------------------------ the radar
+  /** The whole radar from one snapshot: ledger, terms selected, peers fitted, every board row scored, ranked. */
   function scoreSnapshot(snap) {
-    var asOf = snap.as_of, watch = {};
+    var asOf = snap.as_of, watch = {}, peers = [], dated = [], rows = [];
     snap.watchlist.forEach(function (s) { watch[s] = true; });
-    var live = snap.protocols.filter(function (p) { return !isPreToken(p) && p.category !== 'CEX'; });
-    var peers = live.filter(function (p) { return p.mcap_usd > 0 && p.tvl_usd > 0; })
-      .map(function (p) { return { slug: p.slug, name: p.name, fam: familyOf(p.category), category: p.category, tvl: p.tvl_usd, mcap: p.mcap_usd, lr: Math.log(p.mcap_usd / p.tvl_usd), lt: Math.log(p.tvl_usd) }; });
-    var fit = fitMultiples(peers), curve = fitLaunchCurve(snap.protocols, asOf);
-    var setAside = 0, rows = [];
+    var ledger = buildLedger(snap, watch);
     snap.protocols.forEach(function (p) {
-      if (!isPreToken(p)) return;
-      var list = watch[p.slug] ? 'watch' : !passesHouseRule(p) ? null : p.tvl_usd < snap.floor_usd ? 'early' : 'offlist';
-      if (!list) { setAside++; return; }
+      var k = ledger.of[p.slug], age = ageDays(asOf, p.listed_at);
+      if (k === 'peer') peers.push({ slug: p.slug, name: p.name, fam: familyOf(p.category), category: p.category, tvl: p.tvl_usd, mcap: p.mcap_usd, ch7: p.change_7d, listed: p.listed_at, lr: Math.log(p.mcap_usd / p.tvl_usd), lt: Math.log(p.tvl_usd) });
+      if (k !== 'cex' && age !== null) dated.push({ slug: p.slug, listed: p.listed_at, age: age, tok: isPreToken(p) ? 0 : 1 });
+    });
+    var sel = selectTerms(peers, dated), fit = fitMultiple(peers, sel.on), curve = fitLaunchCurve(dated);
+    var flatOdds = median(dated.filter(function (d) { return !d.tok; }).map(function (d) { return curve.odds(d.age); }));
+    snap.protocols.forEach(function (p) {
+      var list = ledger.of[p.slug];
+      if (list !== 'watch' && list !== 'early' && list !== 'offlist') return;
       var age = ageDays(asOf, p.listed_at), fam = familyOf(p.category);
       // farm on the cheapest of the first three chains DefiLlama lists (its largest), never a stray one
       var chain = (p.chains.length ? p.chains : ['Ethereum']).slice(0, 3).sort(function (a, b) { return gasOf(a) - gasOf(b); })[0];
       var r = { slug: p.slug, name: p.name, category: p.category, family: fam, chains: p.chains, chain: chain, gas: gasOf(chain), list: list,
-        tvl: p.tvl_usd, ch7: p.change_7d, listed: p.listed_at, age: age, multiple: fit.multiple(fam, p.tvl_usd), growth: growthFactor(p.change_7d),
-        odds: curve.odds(age), hold: age !== null && age < 180 ? 120 : 90 };
-      r.value_if_launched = Math.round(r.tvl * r.multiple * r.growth);
-      r.implied = Math.max(1, Math.round(r.tvl * r.multiple * r.growth * r.odds));
+        tvl: p.tvl_usd, ch7: p.change_7d, listed: p.listed_at, age: age, hold: age !== null && age < 180 ? 120 : 90,
+        terms: { family: Math.exp(fit.levelLn(fam)), size: Math.exp(fit.sizeLn(p.tvl_usd)), growth: Math.exp(fit.growthLn(p.change_7d)) } };
+      r.multiple = r.terms.family * r.terms.size * r.terms.growth;
+      r.odds = sel.on.age ? curve.odds(age) : flatOdds;
+      r.value_if_launched = Math.round(r.tvl * r.multiple);
+      r.implied = Math.max(1, Math.round(r.tvl * r.multiple * r.odds));
       r.plan = farmPlan(r);
       rows.push(r);
     });
     rows.sort(function (a, b) { return b.implied - a.implied || (a.slug < b.slug ? -1 : 1); });
     rows.forEach(function (r, i) { r.rank = i + 1; });
-    return { as_of: asOf, source: snap.source, floor: snap.floor_usd, assume: ASSUME, fit: fit, curve: curve, peers: peers, rows: rows,
-      counts: { protocols: snap.protocols.length, watchlist: snap.watchlist.length, live: live.length, set_aside: setAside } };
+    var live = ledger.buckets.filter(function (b) { return b.group === 'live'; });
+    return { as_of: asOf, source: snap.source, floor: snap.floor_usd, assume: ASSUME, ledger: ledger, card: sel.card, on: sel.on, fit: fit, curve: curve, peers: peers, rows: rows,
+      counts: { protocols: snap.protocols.length, watchlist: snap.watchlist.length, live: sum(live, 'n'), peers: peers.length, dated: dated.length } };
   }
 
-  return { scoreSnapshot: scoreSnapshot, farmPlan: farmPlan, familyOf: familyOf, FAMILIES: FAMILIES, ASSUME: ASSUME, usd: usd, isPreToken: isPreToken };
+  return { scoreSnapshot: scoreSnapshot, familyOf: familyOf, FAMILIES: FAMILIES, ASSUME: ASSUME, usd: usd, isPreToken: isPreToken };
 });
