@@ -1,11 +1,12 @@
-// Launch Radar v3: token-radar-01 entry (Node 22, standard library only).
+// Launch Radar v4: token-radar-01 entry (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>), scores it with
 // dashboard/model.js (the same file the page runs, so board.json and the screen are one arithmetic),
 // checks the ledger and the board against the gate's shape, then writes to /output (or MAKEFUN_OUTPUT_DIR):
-//   board.json    the ranked board, one row per pre-token protocol with its value range and costed farm plan,
-//                 and a summary holding the model card (both parts' held-out errors, kept or dropped, the
-//                 control included), the range check and the ledger
+//   board.json    the ranked board, one row per pre-token protocol with its value range, rank range and
+//                 costed farm plan, and a summary holding the model card (both parts' errors on both held-out
+//                 tests, kept or dropped, the controls included), the bootstrap, the yardsticks, the range
+//                 check and the ledger
 //   data.js       the snapshot and the board's (slug, rank, value, net per hour) rows, for the page to recompute
 //   dashboard/    the page, copied as is;  screenshots/  its three captures
 //   dossier.json  written last by the vendored make.fun library, as the scorer rebuilds it
@@ -59,6 +60,7 @@ const rows = radar.rows.map((r: any) => ({
   farm_steps: r.plan.steps.map(stepText),
   token_status: 'pre-token',
   list: r.list,
+  kin_of_traded_token: r.kin,
   category: r.category,
   family: r.family,
   chains: r.chains,
@@ -67,27 +69,30 @@ const rows = radar.rows.map((r: any) => ({
   listed_at: r.listed,
   tokenless_age_days: r.age,
   terms: {
-    family_level: r4(r.terms.family),
-    growth: r4(r.terms.growth),
-    size: r4(r.terms.size),
+    ...Object.fromEntries(Object.entries(r.terms).map(([k, v]) => [k, r4(v as number)])),
     peer_multiple: r4(r.multiple),
     launch_odds_12m: r4(r.odds),
     launch_odds_by_term: Object.fromEntries(radar.ladder.map((l: any, i: number) => [l.key, r4(r.ladder[i])])),
   },
   value_if_launched_usd: r.value_if_launched,
   implied_value_p25_p75_usd: r.range,
+  rank_p5_p95_of_bootstrap: r.rank_range,
   farm: {
     chain: r.chain,
     ticket_usd: RadarModel.ASSUME.ticket_usd,
+    drop_share: RadarModel.ASSUME.drop_share,
     hold_days: r.hold,
-    steps: r.plan.steps.map((s: Step) => ({ cost_usd: cents(s.usd), hands_on_min: s.min })),
+    steps: r.plan.steps.map((s: Step) => ({ cost_usd: cents(s.usd), hands_on_min: s.min, when: s.when })),
     all_in_cost_usd: cents(r.plan.cost),
     smart_contract_risk_usd: cents(r.plan.risk),
+    t_bill_forgone_usd: cents(r.plan.tbill),
     hands_on_hours: r4(r.plan.hours),
     expected_airdrop_usd: cents(r.plan.expected),
     net_usd: cents(r.plan.net),
     net_per_hour_usd: cents(r.plan.per_hour),
     verdict: r.plan.verdict,
+    pays_from_ticket_usd: r.plan.min_ticket === null ? null : Math.ceil(r.plan.min_ticket),
+    breakeven_odds_12m: r4(r.plan.breakeven_odds),
   },
 }));
 
@@ -134,13 +139,14 @@ const verdicts: Record<string, number> = { Farm: 0, Probe: 0, Watch: 0 };
 rows.forEach((r: any) => verdicts[r.farm.verdict]++);
 const fit = radar.fit;
 const rng = radar.range;
+const pair = (xs: number[]) => ({ leave_one_out: r4(xs[0]!), walk_forward: r4(xs[1]!) });
 const summary = {
-  model: 'launch-radar-3: implied value = TVL x peer multiple x launch odds; peer multiple = family level x size term; launch odds = 12-month odds from the tokenless-age curve shifted by 7-day growth and size; a term counts only if it lowers the held-out error on both tests, else it is x1; a random control term must fail',
+  model: 'launch-radar-4: implied value = TVL x peer multiple x 12-month launch odds; peer multiple = family level x the slopes kept; launch odds = a logistic in the terms kept, read one year ahead; a term counts only if it lowers the held-out error on both tests (leave-one-out and walk-forward), else it is x1; three noise controls per part must fail',
   as_of: radar.as_of,
   source: radar.source,
   held_out_tests: {
     A: 'leave-one-out: every item predicted by a fit without it',
-    B: `listing-date blocks: items sorted by listing date (undated first), cut into ${RadarModel.ASSUME.date_blocks} blocks, each predicted by a fit on the others`,
+    B: `walk-forward: items sorted by listing date (undated first), cut into ${RadarModel.ASSUME.walk_blocks} blocks; each block from the second on predicted by a fit on the older blocks only`,
   },
   model_card: radar.card.map((c: any) => ({
     part: c.part,
@@ -149,8 +155,11 @@ const summary = {
     metric: c.part === 'odds' ? 'log loss of token or not' : 'mean |ln error| of mcap',
     items: c.n,
     leave_one_out: { without: r4(c.loo[0]), with: r4(c.loo[1]) },
-    date_blocks: { without: r4(c.blocks[0]), with: r4(c.blocks[1]) },
+    walk_forward: { without: r4(c.walk[0]), with: r4(c.walk[1]) },
     kept: c.kept,
+    bootstrap: radar.boot.stats[`${c.part}.${c.key}`] && c.kept
+      ? { se: r4(radar.boot.stats[`${c.part}.${c.key}`].se), sign_holds: r4(radar.boot.stats[`${c.part}.${c.key}`].holds), refits: radar.boot.n }
+      : null,
   })),
   multiple_fit: {
     peers: radar.counts.peers,
@@ -161,21 +170,27 @@ const summary = {
   },
   odds_fit: {
     comparable_dated_protocols: radar.counts.dated,
+    intercept: r4(radar.odds.b0),
     logit_shifts: Object.fromEntries(Object.keys(radar.odds.delta).map((t) => [t, r4(radar.odds.delta[t])])),
     growth_clip_pct: [r4(radar.odds.lo), r4(radar.odds.hi)],
-    knots: radar.curve.knots.map((k: any) => ({ age_days: Math.round(k.age), share_with_token: r4(k.share), n: k.n })),
+    brier: { base_rate: pair(radar.scores.brier[0]), model: pair(radar.scores.brier[1]) },
+    log_loss: { base_rate: pair(radar.err.odds[0]), model: pair(radar.err.odds[1]) },
+    record_by_years_listed: radar.scores.calibration.map((c: any) => ({ years: [c.from, c.to], protocols: c.n, record_a_token: r4(c.share), model_held_out: r4(c.p) })),
   },
   range: {
     held_out_miss_quantiles_ln: { p10: r4(rng.q[0]), p25: r4(rng.q[1]), p75: r4(rng.q[2]), p90: r4(rng.q[3]) },
-    typical_miss_x: r4(rng.typical),
-    flat_multiple_miss_x: r4(rng.flat),
-    inside_p25_p75: { leave_one_out: r4(rng.holds.loo[0]), date_blocks: r4(rng.holds.blocks[0]), stated: 0.5 },
-    inside_p10_p90: { leave_one_out: r4(rng.holds.loo[1]), date_blocks: r4(rng.holds.blocks[1]), stated: 0.8 },
+    typical_miss_x: pair(rng.typical),
+    flat_multiple_miss_x: pair(rng.flat),
+    kit_starter_formula_miss_x: r4(rng.starter),
+    inside_p25_p75: { ...pair([rng.holds.loo[0], rng.holds.walk[0]]), stated: 0.5 },
+    inside_p10_p90: { ...pair([rng.holds.loo[1], rng.holds.walk[1]]), stated: 0.8 },
   },
   ledger: {
     total: radar.ledger.total,
     sums_to_snapshot: radar.ledger.total === snapshot.protocols.length,
     buckets: radar.ledger.buckets.map((b: any) => ({ key: b.key, group: b.group, label: b.label, protocols: b.n })),
+    kin_of_traded_token: radar.ledger.kin,
+    largest_never_ranked: radar.ledger.big.map((p: any) => ({ slug: p.slug, tvl_usd: p.tvl_usd, bucket: radar.ledger.of[p.slug] })),
   },
   farm: { assumptions: RadarModel.ASSUME, verdicts },
 };
