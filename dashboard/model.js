@@ -210,8 +210,7 @@
 
   // --- two held-out tests, term by term
   const byListing = (x, y) => ((x.listed || '0000-00-00') + x.slug < (y.listed || '0000-00-00') + y.slug ? -1 : 1);
-  /** Walk-forward folds: by listing date (undated first) in ASSUME.walk_blocks blocks; each block from the
-      second on is predicted by a fit on the older blocks only. */
+  /** Walk-forward folds by listing date (undated first): each block from the second is fit on the older ones. */
   function walk(items) {
     const order = items.slice().sort(byListing), cut = (b) => Math.floor((b * items.length) / ASSUME.walk_blocks), folds = [];
     for (let b = 1; b < ASSUME.walk_blocks; b++) folds.push({ train: order.slice(0, cut(b)), test: order.slice(cut(b), cut(b + 1)) });
@@ -255,7 +254,7 @@
     return { on, card, flat, err: was, fit: final };
   }
 
-  // --- the printed range, and the yardsticks it is read against
+  // --- the printed range and its yardsticks
   /** Signed held-out misses of ln(mcap ÷ TVL): [A] leave-one-out; [B] each newer block by the older blocks. */
   function misses(peers, on) {
     const B = [];
@@ -346,10 +345,10 @@
   // --- a farming book
   const phaseOf = (s, hold) => (/weekly/.test(s.when) ? 'weekly' : s.when === 'launch day' ? 'claim' : s.when === 'day ' + hold ? 'exit' : s.min ? 'start' : 'carry');
   /** Plans that pay, best net per hour first, while the capital lasts; a launch pays ticket × multiple × drop
-      share, and the payoff is read over all 2^n outcomes [value, chance, launches], launches independent. */
+      share, and the payoff is read over all 2^n outcomes, launches taken as independent. */
   function bookFor(rows, capital) {
     const picks = [], phase = Object.fromEntries(['start', 'weekly', 'carry', 'exit', 'claim'].map((k) => [k, { usd: 0, min: 0, n: 0 }]));
-    let used = 0, outcomes = [[0, 1, 0]];
+    let used = 0, outcomes = [[0, 1]];
     for (const r of rows.slice().sort((a, b) => b.plan.per_hour - a.plan.per_hour)) {
       if (r.plan.net > 0 && used + r.plan.ticket <= capital) { picks.push(r); used += r.plan.ticket; }
     }
@@ -361,16 +360,13 @@
         ph.min += /weekly/.test(s.when) ? s.min / Math.round(r.hold / 7) : s.min;
       }
       const win = r.plan.ticket * r.multiple * r.plan.share;
-      outcomes = outcomes.flatMap(([v, p, k]) => [[v, p * (1 - r.odds), k], [v + win, p * r.odds, k + 1]]);
+      outcomes = outcomes.flatMap(([v, p]) => [[v, p * (1 - r.odds)], [v + win, p * r.odds]]);
     }
     const cost = sum(picks.map((r) => r.plan), 'cost'), expected = sum(picks.map((r) => r.plan), 'expected');
-    // by how many of the picks launch: its chance and the mean net
-    const launched = [0, ...picks].map(() => ({ p: 0, v: 0 }));
-    for (const [v, p, k] of outcomes) { launched[k].p += p; launched[k].v += p * v; }
     outcomes.sort((a, b) => a[0] - b[0]);
     const at = (q) => { let c = 0; for (const [v, p] of outcomes) if ((c += p) >= q - 1e-12) return v - cost; return 0; };
     return { capital: used, picks, cost, expected, net: expected - cost, hours: sum(picks.map((r) => r.plan), 'hours'), phase,
-      launched: launched.map((l) => ({ p: l.p, net: l.v / l.p - cost })), p10: at(0.1), median: at(0.5), p90: at(0.9), lose: outcomes.filter(([v]) => v < cost).reduce((s, [, p]) => s + p, 0), none: outcomes[0][1] };
+      p10: at(0.1), median: at(0.5), p90: at(0.9), lose: outcomes.filter(([v]) => v < cost).reduce((s, [, p]) => s + p, 0), none: outcomes[0][1] };
   }
 
   // --- the radar
@@ -393,13 +389,17 @@
       starter: typical(peers.map((q) => q.lr - starterLn(q))), holds: rangeHolds(miss[0]),
       points: peers.map((q, i) => ({ name: q.name, mcap: q.mcap, fit: q.mcap / Math.exp(miss[0][i]) })) };
     const scores = { calibration: calibration(dated, odd.on) };
+    // the odds one kept term at a time, for the drawer's ladder
+    const keys = odd.card.filter((c) => c.kept).map((c) => c.key);
+    const ladder = keys.map((k, i) => fitOdds(dated, Object.fromEntries(keys.slice(0, i + 1).map((x) => [x, true]))));
     for (const q of items) {
       if (!['watch', 'early', 'offlist'].includes(q.list)) continue;
-      // farm on the cheapest of the three chains DefiLlama lists first, its largest
+      // farm on the cheapest of the first three chains DefiLlama lists
       const chain = (q.chains.length ? q.chains : ['Ethereum']).slice(0, 3).sort((a, b) => gasOf(a) - gasOf(b))[0], terms = {};
       for (const t of ['family', 'growth', 'size', 'age']) terms[t] = Math.exp(t === 'family' ? fit.levelLn(q.family) : fit.termLn(t, q));
       const r = { ...q, chain, gas: gasOf(chain), hold: q.age !== null && q.age < 180 ? 120 : 90, kin: ledger.kin[q.slug] || null, terms, multiple: Math.exp(fit.lnMultiple(q)) };
       r.odds = odd.fit.odds(q);
+      r.ladder = ladder.map((f) => f.odds(q));
       r.value_if_launched = Math.round(r.tvl * r.multiple);
       r.implied = Math.max(1, Math.round(r.tvl * r.multiple * r.odds));
       r.range = [1, 2].map((i) => Math.round(r.implied * Math.exp(range.q[i])));
@@ -412,7 +412,7 @@
     for (const t in odd.fit.delta) full['odds.' + t] = odd.fit.delta[t];
     const boot = bootstrap(peers, dated, { multiple: mult.on, odds: odd.on }, rows, full);
     return { as_of: snap.as_of, source: snap.source, floor: snap.floor_usd, ledger, card: [...mult.card, ...odd.card], err: { multiple: [mult.flat, mult.err], odds: [odd.flat, odd.err] },
-      fit, odds: odd.fit, range, scores, boot, peers, rows,
+      fit, odds: odd.fit, ladder: keys, range, scores, boot, peers, rows,
       counts: { protocols: snap.protocols.length, watchlist: snap.watchlist.length, peers: peers.length, dated: dated.length } };
   }
 

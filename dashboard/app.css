@@ -9,7 +9,6 @@
 body { margin: 0; }
 button, input, select { font: inherit; color: inherit; }
 b { font-weight: 600; }
-:focus-visible { outline: 2px solid var(--sky); }
 
 header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: #0e1520; }
 header .seg { margin-left: 32px; }
@@ -31,6 +30,7 @@ main { display: block; padding: 12px 24px 24px; }
 .tiles, .evidence, .book { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 10px; }
 .evidence { grid-template-columns: 1fr 1fr .8fr; }
 .book { grid-template-columns: 1.25fr 1fr 1fr; gap: 18px; align-items: start; }
+.traded { max-height: 470px; overflow-y: auto; margin-bottom: 10px; }
 .tile, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 13px; min-width: 0; }
 .tile small, h3 { display: block; margin: 0 0 2px; color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; }
 .tile strong { display: block; font-size: 21px; margin: 2px 0; color: var(--amber); }
@@ -108,7 +108,3 @@ tr.mid td { background: #63a8ff14; font-weight: 600; }
 .eq span:last-child { background: var(--amber-d); color: var(--amber); }
 .eq small { display: block; color: var(--dim); font-size: 10px; text-transform: uppercase; }
 .eq b { font-size: 14px; }
-.dist { display: flex; align-items: flex-end; gap: 4px; margin-top: 6px; }
-.dist div { flex: 1; text-align: center; font-size: 10px; color: var(--muted); }
-.dist i { display: block; background: currentColor; border-radius: 3px 3px 0 0; }
-.dist b, .dist span { display: block; }
