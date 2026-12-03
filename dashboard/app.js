@@ -1,5 +1,5 @@
-/* Launch Radar v5 page: reruns model.js on data.js, checks every row against board.json, then renders the
-   evidence or the farming book, the ranked board and a drawer per protocol. */
+/* Launch Radar v5 page: reruns model.js on data.js, checks every row against board.json, renders the
+   evidence or farming book, the board and a drawer per row. */
 (() => {
   'use strict';
   const M = window.RadarModel, IN = window.RADAR_INPUT, BOARD = window.RADAR_BOARD || [], root = document.getElementById('app');
@@ -62,16 +62,15 @@
   rows.forEach((r) => r.chains.forEach((c) => { chainCount[c] = (chainCount[c] || 0) + 1; }));
   const topChains = Object.keys(chainCount).sort((a, b) => chainCount[b] - chainCount[a] || (a < b ? -1 : 1)).slice(0, 16);
 
-  /** Six numbers to check the radar by. */
   function tiles(b) {
     const v = verdicts(), ll = R.err.odds;
     return '<section class="tiles">' + [
       ['Ranked, no token on record', rows.length, `${watchCovered}/${IN.watchlist.length} watchlist · ${lists.early} early, under the floor · ${lists.offlist} off-list`],
       ['Value miss, walk-forward', `×${G.typical[1].toFixed(2)} <small>vs ×${G.flat[1].toFixed(2)} flat</small>`, `newer tokens' caps priced by older ones; leave-one-out ×${G.typical[0].toFixed(2)}; kit starter ×${G.starter.toFixed(2)}`],
       ['Is the printed range honest?', `${pct(G.holds[0])} · ${pct(G.holds[1])}`, `${R.counts.peers} held-out caps inside the printed P25–P75 · P10–P90 (stated 50% · 80%)`],
-      ['Launch odds, log loss', `${ll[1][0].toFixed(3)} <small>vs ${ll[0][0].toFixed(3)} base</small>`, `leave-one-out, ${R.counts.dated} comparable protocols; walk-forward ${ll[1][1].toFixed(3)} vs ${ll[0][1].toFixed(3)}`],
+      ['Launch odds, log loss', `${ll[1][0].toFixed(3)} <small>vs ${ll[0][0].toFixed(3)} base</small>`, `leave-one-out on ${R.counts.dated} protocols; walk-forward ${ll[1][1].toFixed(3)} vs ${ll[0][1].toFixed(3)}`],
       ['Terms kept by both tests', `${terms('multiple', 1)} of ${terms('multiple')} · ${terms('odds', 1)} of ${terms('odds')}`, `value · odds; noise controls kept ${controlsKept} of ${controls.length}; kept signs hold in ${pct(signs)} of ${R.boot.n} bootstrap refits`],
-      [`Farming book, ${usd(+S.cap)}`, `${signed(b.net)} <small>net, ${b.picks.length} plans</small>`, `median ${signed(b.median)}; ${pct(b.lose)} chance of a loss. ${v.Farm} Farm · ${v.Probe} Probe of ${rows.length}, net of gas, fees, risk, T-bill`],
+      [`Farming book, ${usd(+S.cap)}`, `${signed(b.net)} <small>net, ${b.picks.length} plans</small>`, `median ${signed(b.median)}; ${pct(b.lose)} chance of a loss; ${v.Farm} Farm · ${v.Probe} Probe plans of ${rows.length}`],
     ].map(([h, big, sub]) => `<div class="tile"><small>${h}</small><strong>${big}</strong><span>${sub}</span></div>`).join('') + '</section>';
   }
 
@@ -104,19 +103,18 @@
     const line = (q) => [lo, hi].map((d) => `${x(10 ** d)},${y(10 ** d * Math.exp(q))}`), label = (d) => '$' + ['1', '10', '100'][d % 3] + ['', 'K', 'M', 'B', 'T'][Math.floor(d / 3)];
     let axis = '';
     for (let d = lo; d <= hi; d++) axis += `<text x="${x(10 ** d)}" y="${H - 3}">${label(d)}</text><text x="${P - 4}" y="${+y(10 ** d) + 3}" class="r">${label(d)}</text>`;
-    return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Held-out predicted against real caps"><clipPath id="plot"><rect x="${P}" y="4" width="${W - P - 4}" height="${H - 20}"/></clipPath>` +
+    return `<svg class="scatter" viewBox="0 0 ${W} ${H}" role="img" aria-label="Held-out scatter"><clipPath id="plot"><rect x="${P}" y="4" width="${W - P - 4}" height="${H - 20}"/></clipPath>` +
       `<g clip-path="url(#plot)"><polygon class="band" points="${[...line(G.q[1]), ...line(G.q[2]).reverse()].join(' ')}"/><polyline class="diag" points="${line(0).join(' ')}"/>` +
       G.points.map((p) => `<circle cx="${x(p.fit)}" cy="${y(p.mcap)}" r="2.4"><title>${esc(p.name)}: cap ${usd(p.mcap)}, predicted ${usd(p.fit)}</title></circle>`).join('') + `</g>${axis}</svg>`;
   }
-  const famLine = Object.keys(FAM).map((f) => FAM[f][0] + ' ' + Math.exp(R.fit.levelLn(f)).toFixed(2) + '×').join(' · ');
 
   /** Ledger, term tables, held-out scatter, the odds' record. */
   function evidence() {
     const record = R.scores.calibration.map((c) => `<tr><td class="l">${c.to > 50 ? c.from + ' or more' : c.from + '–' + c.to}</td><td>${c.n}</td><td>${pct(c.share)}</td><td><b>${pct(c.p)}</b></td></tr>`).join('');
     return `<section class="evidence">${ledgerCard()}` +
-      termTable('multiple', 'Peer multiple · mean |ln miss| of traded caps', `A: each of ${R.counts.peers} tokens priced by a fit without it. B: each of ${A.walk_blocks - 1} newer listing-date blocks priced by the older ones only. At ${usd(Math.exp(R.fit.lt0))} TVL: ${famLine}.`) +
-      termTable('odds', 'Launch odds · log loss of token or not', `${R.counts.dated} protocols the house rule would admit, tokened or not; same two tests. ${R.odds.delta.growth < 0 ? 'A week of falling TVL goes with a token more often. ' : ''}± = s.e. over ${R.boot.n} bootstrap refits.`) +
-      `<div class="card"><h3>Held out: predicted vs real cap</h3>${scatter()}<p>${R.counts.peers} traded tokens, each priced by a fit without it; band = the P25–P75 range rows print. Typical miss ×${G.typical[0].toFixed(2)}; flat ×${G.flat[0].toFixed(2)}; kit starter ×${G.starter.toFixed(2)}.</p>` +
+      termTable('multiple', 'Peer multiple · mean |ln miss| of traded caps', `A: each of ${R.counts.peers} tokens priced by a fit without it. B: each of ${A.walk_blocks - 1} newer listing-date blocks priced by the older ones only.`) +
+      termTable('odds', 'Launch odds · log loss of token or not', `${R.counts.dated} protocols the house rule would admit, tokened or not; same two tests. ± = s.e. over ${R.boot.n} bootstrap refits.`) +
+      `<div class="card"><h3>Held out: predicted vs real cap</h3>${scatter()}<p>${R.counts.peers} traded tokens, each priced by a fit without it; band = the P25–P75 range rows print.</p>` +
       `<h3>The record behind the odds</h3><table class="terms"><thead><tr><th class="l">Years listed</th><th>Protocols</th><th>With token</th><th>Model</th></tr></thead><tbody>${record}</tbody></table>` +
       '</div></section>';
   }
@@ -128,14 +126,15 @@
     const sched = [['Day 0', `fund ${b.picks.length} wallets, deposit ${usd(b.capital)}`, P.start], ['Weekly', `${P.weekly.n} check-ins`, P.weekly, ' a week'],
       [`Day 1–${hold}`, 'hold: contract risk, T-bill forgone', P.carry], [`Day ${hold}`, 'withdraw', P.exit], ['Launch day', 'claim, per token', P.claim]]
       .map(([when, what, p, per = '']) => `<tr><td class="l"><b>${when}</b></td><td class="l">${what}</td><td>${p.min ? time(p.min) + per : '—'}</td><td>${usd(p.usd)}</td></tr>`).join('');
-    const picks = b.picks.map((r) => `<tr data-slug="${esc(r.slug)}"><td class="l"><b>${esc(r.name)}</b> <span class="sub">${esc(r.chain)}</span></td><td>${usd(r.plan.ticket)}</td><td>${pct(r.odds)}</td><td>${signed(r.plan.net)}</td><td>${pill(r.plan.verdict)}</td></tr>`).join('');
+    const picks = b.picks.map((r) => `<tr data-slug="${esc(r.slug)}"><td class="l"><b>${esc(r.name)}</b> <span class="sub">${esc(r.chain)}</span></td><td>${hourly(r.plan.per_hour)}</td><td>${pct(r.odds)}</td><td>${signed(r.plan.net)}</td><td>${pill(r.plan.verdict)}</td></tr>`).join('');
+    const top = Math.max(...b.launched.map((l) => l.p)), bars = b.launched.map((l, k) => `<div><i class="${l.net < 0 ? 'down' : 'up'}" style="height:${Math.round((56 * l.p) / top)}px"></i><b>${k}</b>${pct(l.p)}<span>${signed(l.net)}</span></div>`).join('');
     const out = [['Median', signed(b.median)], ['P10 · P90', signed(b.p10) + ' · ' + signed(b.p90)], ['Chance of loss', pct(b.lose, 1)], ['No token', pct(b.none, 1)], ['Expected net', signed(b.net)]];
     return `<section class="card book"><div><h3>Farming book: what ${usd(+S.cap)} buys</h3>${seg('cap', [['10000', '$10K'], ['25000', '$25K'], ['100000', '$100K']])}` +
-      `<div class="eq">${out.map(([a, v]) => `<span><small>${a}</small><b>${v}</b></span>`).join('')}</div><p>Plans that pay among the ${b.from} protocols shown, best net per hour first, one ${usd(+S.ticket)} ticket each` +
-      `${b.capital < +S.cap ? `; ${usd(+S.cap - b.capital)} finds no plan that pays` : ''}. Each launch pays ticket × multiple × ${pct(+S.share)}; payoff read over all ${2 ** b.picks.length} launch outcomes, ` +
-      `taken as independent; ${b.hours.toFixed(1)} h hands-on in all.</p></div>` +
+      `<div class="eq">${out.map(([a, v]) => `<span><small>${a}</small><b>${v}</b></span>`).join('')}</div><p>Plans that pay among the ${b.from} shown, best net per hour first, one ${usd(+S.ticket)} ticket each` +
+      `${b.capital < +S.cap ? `; ${usd(+S.cap - b.capital)} finds none` : ''}. A launch pays ticket × multiple × ${pct(+S.share)}; all ${2 ** b.picks.length} outcomes read, ` +
+      `launches independent; ${b.hours.toFixed(1)} h hands-on.</p><h3>How many launch within 12 months: chance, net</h3><div class="dist">${bars}</div></div>` +
       `<table class="terms"><thead><tr><th class="l">When</th><th class="l">Across the book</th><th>Hands-on</th><th>Cost</th></tr></thead><tbody>${sched}</tbody></table>` +
-      `<table class="terms"><thead><tr><th class="l">Plan</th><th>Ticket</th><th>Odds</th><th>Net</th><th></th></tr></thead><tbody>${picks}</tbody></table></section>`;
+      `<table class="terms"><thead><tr><th class="l">Plan</th><th>Net / h</th><th>Odds</th><th>Net</th><th></th></tr></thead><tbody>${picks}</tbody></table></section>`;
   }
 
   function boardView() {
@@ -149,8 +148,7 @@
       `<td><span class="val">${usd(r.implied)}<em style="width:${Math.round(4 + 56 * Math.sqrt(r.implied / max))}px"></em></span><div class="sub">${usd(r.range[0])}–${usd(r.range[1])}</div></td>` +
       `<td class="nph"><span class="${p.per_hour > 0 ? 'up' : 'down'}">${hourly(p.per_hour)}</span><div class="sub">net ${signed(p.net)}</div></td>` +
       `<td class="sub">${p.steps.length} steps · ${p.hours.toFixed(1)} h · ${usd(p.cost)}<div>${r.hold} days on ${esc(r.chain)}</div></td><td>${pill(p.verdict)}</td></tr>`).join('');
-    return `<div class="formula"><b>Implied value</b> = TVL × <b>peer multiple</b> (family level × size, fitted on ${R.counts.peers} traded tokens) × <b>12-month launch odds</b> (a logistic in years listed, 7-day growth, size and category token share, fitted on ${R.counts.dated} comparable protocols). ` +
-      'A term stays only if it lowers the held-out error on both tests; three noise controls per part fail.</div>' + tiles(book) + (S.ev === '1' ? evidence() : bookView(book)) +
+    return `<div class="formula"><b>Implied value</b> = TVL × <b>peer multiple</b> (family level × size, fitted on ${R.counts.peers} traded tokens) × <b>12-month launch odds</b> (a logistic in years listed, 7-day growth, size and category token share, fitted on ${R.counts.dated} comparable protocols). Each term stays only if it lowers the held-out error on both tests.</div>` + tiles(book) + (S.ev === '1' ? evidence() : bookView(book)) +
       `<div class="filters" role="search"><input id="q" type="search" placeholder="Search name, category, chain" value="${esc(S.q)}" aria-label="Search">` +
       seg('list', [['all', 'All ' + rows.length], ['watch', 'Watchlist ' + lists.watch], ['early', 'Early ' + lists.early], ['offlist', 'Off-list ' + lists.offlist]]) + opts('fam', [['all', 'All families'], ...Object.keys(FAM).map((f) => [f, FAM[f][0]])]) +
       opts('verdict', [['all', 'All verdicts'], ['Farm', 'Farm'], ['Probe', 'Probe'], ['Watch', 'Watch']]) + opts('chain', [['all', 'All chains'], ...topChains.map((c) => [c, c + ' (' + chainCount[c] + ')'])]) +
@@ -175,7 +173,7 @@
       .map(([a, b]) => (b ? `<span><small>${a}</small><b>${b}</b></span>` : `<i>${a}</i>`)).join('');
     const steps = p.steps.map((s, i) => `<tr><td class="rank">${i + 1}</td><td class="l wrap">${esc(s.text)}<div class="sub">${esc(s.what)}</div></td><td>${usd(s.usd)}</td><td>${s.min ? s.min + ' min' : '—'}</td><td class="l sub">${s.when}</td></tr>`).join('');
     return `<aside class="drawer" aria-label="${esc(r.name)}"><button class="x" data-act="close" aria-label="Close">✕</button>` +
-      `<div class="sub">Rank ${r.rank} of ${rows.length} ${tag(r)} · ${esc(r.category || 'uncategorised')} · ${FAM[r.family][0]} family · ${r.chains.length} chain${r.chains.length > 1 ? 's' : ''}: ${esc(r.chains.slice(0, 4).join(', '))}</div>` +
+      `<div class="sub">Rank ${r.rank} of ${rows.length} ${tag(r)} · ${esc(r.category || 'uncategorised')} · ${FAM[r.family][0]} family · ${esc(r.chains.slice(0, 4).join(', '))}</div>` +
       `<h2>${esc(r.name)} <span class="hval">${usd(r.implied)} implied (${usd(r.range[0])}–${usd(r.range[1])}) · ${hourly(p.per_hour)} · ${p.verdict}</span></h2>` +
       (r.kin ? `<p class="never">Kin of <b>${esc(r.kin)}</b>, which records a token: a drop may come in that token, not a new one.</p>` : '') +
       '<h3>Value build-up, term by term</h3><table><thead><tr><th class="l">Term</th><th>Factor</th><th class="l">From the snapshot</th><th>Running value</th><th>Both tests</th></tr></thead><tbody>' +
@@ -204,9 +202,9 @@
       [ledgerSum === IN.protocols.length, `ledger <b>${ledgerSum} = ${IN.protocols.length}</b>`],
       [controlsKept === 0, `noise controls kept <b>${controlsKept}/${controls.length}</b>`],
       [tradedRanked === 0, `<b>${tradedRanked}</b> traded tokens ranked`],
-      [true, 'no name scored · no network'],
     ].map(([ok, text]) => `<span class="chip${ok ? '' : ' bad'}"><i></i>${text}</span>`).join('');
     const sel = bySlug[S.sel];
+    history.replaceState(null, '', '#' + new URLSearchParams(Object.entries(S).filter(([k, v]) => v != DEF[k])));
     root.innerHTML = '<header><i class="mark" aria-hidden="true"></i><div><h1>Launch Radar <span class="ver">v5</span></h1><p>Protocols that record no token, ranked by odds-weighted implied value, each with a costed farm plan</p></div>' +
       seg('ev', [['1', 'Evidence'], ['0', 'Farming book']]) + `<div class="meta">${esc(R.source.split(' ')[0])} snapshot <b>${esc(R.as_of)}</b><br>${R.counts.protocols} protocols · floor ${usd(R.floor)}</div></header>` +
       `<div class="integrity">${chips}</div><main>${boardView()}</main>${sel ? drawer(sel) : ''}`;

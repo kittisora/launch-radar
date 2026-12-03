@@ -1,6 +1,5 @@
-/* Launch Radar v5 model, run by main.ts for board.json and by the page again; no protocol is scored by name.
-   implied value = TVL × peer multiple (fitMultiple) × 12-month launch odds (fitOdds); bookFor turns the
-   plans into a farming book for a capital budget. */
+/* Launch Radar v5 model, run by main.ts and again by the page; no protocol is scored by name. implied value
+   = TVL × peer multiple (fitMultiple) × 12-month launch odds (fitOdds); bookFor plans a capital budget. */
 (function (root, make) {
   const api = make();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -12,13 +11,13 @@
   const ASSUME = {
     walk_blocks: 5, // test B: listing-date blocks
     growth_tail: 0.05, // 7d clipped at the 5th/95th percentiles
-    cat_prior: 10, // category token share shrunk by 10 protocols' weight
+    cat_prior: 10, // weight of the prior in a category's token share
     bootstrap: 200,
     seed: 20261114,
     odds_floor: 0.03,
     drop_share: 0.1, // of a launch's value, paid to depositors pro rata
     ticket_usd: 5000,
-    book_usd: 25000, // a farming book's capital, one ticket per plan
+    book_usd: 25000, // a farming book's capital
     hourly_bar_usd: 25, // Farm at this net per hands-on hour; Probe while net > 0
     withdraw_fee_usd: 1,
     tbill_per_year: 0.04, // yield the ticket forgoes
@@ -92,8 +91,7 @@
   /** The house rule's category and name exclusions, applied alike to tokened and tokenless protocols. */
   const comparable = (p) => !ASIDE_CAT.test(p.category || '') && !NAME_RULE.test(p.name);
   const stem = (name) => (name.toLowerCase().match(/^[a-z0-9]{3,}/) || [null])[0];
-  /** Kin: no token, but its name's first word is a traded protocol's ("GMX Solana", "GMX EVM"): a product
-      line of that protocol, which would pay out in its token. */
+  /** Kin: no token, but its name's first word is a traded protocol's ("GMX Solana"): it would pay in that token. */
   function kinOf(protocols) {
     const traded = {}, kin = {};
     for (const p of protocols) if (stem(p.name) && !isPreToken(p)) traded[stem(p.name)] = traded[stem(p.name)] || p.name;
@@ -201,7 +199,7 @@
     cols.forEach((t, i) => { f.delta[t] = d[i + 1]; });
     f.p = (q, a) => sigmoid(xs(q, a).reduce((z, v, i) => z + d[i] * v, 0));
     f.share = (q) => f.p(q, q.age);
-    // the chance a tokenless protocol records a token within the next `days`
+    // P(token within `days`)
     f.within = (q, days) => {
       const a = q.age === null ? f.amed : q.age, p0 = f.p(q, a);
       return (f.p(q, a + days) - p0) / (1 - p0);
@@ -265,8 +263,7 @@
     return [peers.map((q, i) => q.lr - fitMultiple(without(peers, i), on).lnMultiple(q)), B];
   }
   const typical = (ms) => Math.exp(median(ms.map(Math.abs)));
-  /** The kit starter's fixed formula read as a multiple, scored on the same caps; it fits nothing:
-      0.25 × (1 + clipped 7d ÷ 200) × (0.6 + 0.4 × min(age, 3 years) ÷ 3 years). */
+  /** The kit starter's fixed formula read as a multiple, scored on the same caps; it fits nothing. */
   function starterLn(q) {
     const g = clamp(q.ch7 || 0, -60, 120), a = q.age === null ? 365 : Math.min(q.age, 1095);
     return Math.log(0.25 * (1 + g / 200) * (0.6 + (0.4 * a) / 1095));
@@ -349,10 +346,10 @@
   // --- a farming book
   const phaseOf = (s, hold) => (/weekly/.test(s.when) ? 'weekly' : s.when === 'launch day' ? 'claim' : s.when === 'day ' + hold ? 'exit' : s.min ? 'start' : 'carry');
   /** Plans that pay, best net per hour first, while the capital lasts; a launch pays ticket × multiple × drop
-      share, and the payoff is read over all 2^n outcomes, launches taken as independent. */
+      share, and the payoff is read over all 2^n outcomes [value, chance, launches], launches independent. */
   function bookFor(rows, capital) {
     const picks = [], phase = Object.fromEntries(['start', 'weekly', 'carry', 'exit', 'claim'].map((k) => [k, { usd: 0, min: 0, n: 0 }]));
-    let used = 0, outcomes = [[0, 1]];
+    let used = 0, outcomes = [[0, 1, 0]];
     for (const r of rows.slice().sort((a, b) => b.plan.per_hour - a.plan.per_hour)) {
       if (r.plan.net > 0 && used + r.plan.ticket <= capital) { picks.push(r); used += r.plan.ticket; }
     }
@@ -364,13 +361,16 @@
         ph.min += /weekly/.test(s.when) ? s.min / Math.round(r.hold / 7) : s.min;
       }
       const win = r.plan.ticket * r.multiple * r.plan.share;
-      outcomes = outcomes.flatMap(([v, p]) => [[v, p * (1 - r.odds)], [v + win, p * r.odds]]);
+      outcomes = outcomes.flatMap(([v, p, k]) => [[v, p * (1 - r.odds), k], [v + win, p * r.odds, k + 1]]);
     }
     const cost = sum(picks.map((r) => r.plan), 'cost'), expected = sum(picks.map((r) => r.plan), 'expected');
+    // by how many of the picks launch: its chance and the mean net
+    const launched = [0, ...picks].map(() => ({ p: 0, v: 0 }));
+    for (const [v, p, k] of outcomes) { launched[k].p += p; launched[k].v += p * v; }
     outcomes.sort((a, b) => a[0] - b[0]);
     const at = (q) => { let c = 0; for (const [v, p] of outcomes) if ((c += p) >= q - 1e-12) return v - cost; return 0; };
     return { capital: used, picks, cost, expected, net: expected - cost, hours: sum(picks.map((r) => r.plan), 'hours'), phase,
-      p10: at(0.1), median: at(0.5), p90: at(0.9), lose: outcomes.filter(([v]) => v < cost).reduce((s, [, p]) => s + p, 0), none: outcomes[0][1] };
+      launched: launched.map((l) => ({ p: l.p, net: l.v / l.p - cost })), p10: at(0.1), median: at(0.5), p90: at(0.9), lose: outcomes.filter(([v]) => v < cost).reduce((s, [, p]) => s + p, 0), none: outcomes[0][1] };
   }
 
   // --- the radar

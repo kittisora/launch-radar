@@ -147,6 +147,7 @@ function bookSummary(b: any) {
     chance_of_a_loss: r4(b.lose),
     chance_no_token_launches: r4(b.none),
     hands_on_hours: r4(b.hours),
+    by_launch_count: b.launched.map((l: any, k: number) => ({ launched: k, chance: r4(l.p), mean_net_usd: cents(l.net) })),
     // hands-on minutes are per week for the weekly phase and in total for the others
     by_phase: Object.fromEntries(
       Object.entries(b.phase).map(([k, p]: [string, any]) => [k, { steps: p.n, cost_usd: cents(p.usd), [k === 'weekly' ? 'hands_on_min_per_week' : 'hands_on_min']: r4(p.min) }]),
