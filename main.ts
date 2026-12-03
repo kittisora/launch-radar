@@ -1,10 +1,11 @@
-// Launch Radar v2: token-radar-01 entry (Node 22, standard library only).
+// Launch Radar v3: token-radar-01 entry (Node 22, standard library only).
 //
 // Reads the sealed snapshot (/input/snapshot.json, or --input <file|dir>), scores it with
 // dashboard/model.js (the same file the page runs, so board.json and the screen are one arithmetic),
 // checks the ledger and the board against the gate's shape, then writes to /output (or MAKEFUN_OUTPUT_DIR):
-//   board.json    the ranked board, one row per pre-token protocol with its costed farm plan, and a summary
-//                 holding the model card (every term's held-out errors, kept or dropped) and the ledger
+//   board.json    the ranked board, one row per pre-token protocol with its value range and costed farm plan,
+//                 and a summary holding the model card (both parts' held-out errors, kept or dropped, the
+//                 control included), the range check and the ledger
 //   data.js       the snapshot and the board's (slug, rank, value, net per hour) rows, for the page to recompute
 //   dashboard/    the page, copied as is;  screenshots/  its three captures
 //   dossier.json  written last by the vendored make.fun library, as the scorer rebuilds it
@@ -67,12 +68,14 @@ const rows = radar.rows.map((r: any) => ({
   tokenless_age_days: r.age,
   terms: {
     family_level: r4(r.terms.family),
-    size: r4(r.terms.size),
     growth: r4(r.terms.growth),
+    size: r4(r.terms.size),
     peer_multiple: r4(r.multiple),
     launch_odds_12m: r4(r.odds),
+    launch_odds_by_term: Object.fromEntries(radar.ladder.map((l: any, i: number) => [l.key, r4(r.ladder[i])])),
   },
   value_if_launched_usd: r.value_if_launched,
+  implied_value_p25_p75_usd: r.range,
   farm: {
     chain: r.chain,
     ticket_usd: RadarModel.ASSUME.ticket_usd,
@@ -130,8 +133,9 @@ mkdirSync(out, { recursive: true });
 const verdicts: Record<string, number> = { Farm: 0, Probe: 0, Watch: 0 };
 rows.forEach((r: any) => verdicts[r.farm.verdict]++);
 const fit = radar.fit;
+const rng = radar.range;
 const summary = {
-  model: 'launch-radar-2: implied value = TVL x peer multiple x launch odds(12 months | tokenless age); peer multiple = family level x size term x growth term; a term counts only if it lowers the held-out error on both tests, else it is x1',
+  model: 'launch-radar-3: implied value = TVL x peer multiple x launch odds; peer multiple = family level x size term; launch odds = 12-month odds from the tokenless-age curve shifted by 7-day growth and size; a term counts only if it lowers the held-out error on both tests, else it is x1; a random control term must fail',
   as_of: radar.as_of,
   source: radar.source,
   held_out_tests: {
@@ -139,10 +143,10 @@ const summary = {
     B: `listing-date blocks: items sorted by listing date (undated first), cut into ${RadarModel.ASSUME.date_blocks} blocks, each predicted by a fit on the others`,
   },
   model_card: radar.card.map((c: any) => ({
-    term: c.term,
     part: c.part,
+    term: c.term,
     parameter: c.param,
-    metric: c.metric,
+    metric: c.part === 'odds' ? 'log loss of token or not' : 'mean |ln error| of mcap',
     items: c.n,
     leave_one_out: { without: r4(c.loo[0]), with: r4(c.loo[1]) },
     date_blocks: { without: r4(c.blocks[0]), with: r4(c.blocks[1]) },
@@ -151,12 +155,23 @@ const summary = {
   multiple_fit: {
     peers: radar.counts.peers,
     shrink_k: r4(fit.k),
-    size_elasticity_b: r4(fit.b),
-    growth_exponent_c: r4(fit.c),
+    slopes: Object.fromEntries(Object.keys(fit.beta).map((t) => [t, r4(fit.beta[t])])),
     reference_tvl_usd: Math.round(Math.exp(fit.lt0)),
     family_multiples_at_reference_tvl: Object.fromEntries(Object.keys(fit.levels).sort().map((f) => [f, r4(Math.exp(fit.levels[f]))])),
   },
-  launch_curve: { dated_protocols: radar.counts.dated, knots: radar.curve.knots.map((k: any) => ({ age_days: Math.round(k.age), share_with_token: r4(k.share), n: k.n })) },
+  odds_fit: {
+    comparable_dated_protocols: radar.counts.dated,
+    logit_shifts: Object.fromEntries(Object.keys(radar.odds.delta).map((t) => [t, r4(radar.odds.delta[t])])),
+    growth_clip_pct: [r4(radar.odds.lo), r4(radar.odds.hi)],
+    knots: radar.curve.knots.map((k: any) => ({ age_days: Math.round(k.age), share_with_token: r4(k.share), n: k.n })),
+  },
+  range: {
+    held_out_miss_quantiles_ln: { p10: r4(rng.q[0]), p25: r4(rng.q[1]), p75: r4(rng.q[2]), p90: r4(rng.q[3]) },
+    typical_miss_x: r4(rng.typical),
+    flat_multiple_miss_x: r4(rng.flat),
+    inside_p25_p75: { leave_one_out: r4(rng.holds.loo[0]), date_blocks: r4(rng.holds.blocks[0]), stated: 0.5 },
+    inside_p10_p90: { leave_one_out: r4(rng.holds.loo[1]), date_blocks: r4(rng.holds.blocks[1]), stated: 0.8 },
+  },
   ledger: {
     total: radar.ledger.total,
     sums_to_snapshot: radar.ledger.total === snapshot.protocols.length,
@@ -191,7 +206,7 @@ writeFileSync(
 const dossierText: string = JSON.parse(readFileSync(join(out, 'dossier.json'), 'utf8')).text;
 const cut = /^\[Cut at \d+ bytes:/m.test(dossierText);
 const ledgerLine = radar.ledger.buckets.map((b: any) => `${b.key} ${b.n}`).join(' + ');
-const cardLine = radar.card.map((c: any) => `${c.key} ${c.kept ? 'kept' : 'dropped'}`).join(', ');
+const cardLine = radar.card.map((c: any) => `${c.part}.${c.key} ${c.kept ? 'kept' : 'dropped'}`).join(', ');
 process.stdout.write(
   `launch radar: ${radar.counts.protocols} protocols = ${ledgerLine}\n` +
     `launch radar: ${rows.length} pre-token rows (watchlist ${radar.counts.watchlist}/${radar.counts.watchlist}); terms ${cardLine}; verdicts ${JSON.stringify(verdicts)}\n` +
